@@ -36,6 +36,7 @@ def finance_settings_view(request):
     })
 
 
+@login_required
 @page_permission_required('finance_status')
 def add_finance_method(request):
     if request.method == 'POST':
@@ -84,24 +85,30 @@ def delete_finance_method(request, method_id):
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 
+@login_required
+@page_permission_required('finance_status')
 def add_finance_category(request):
     if request.method == 'POST':
         org = request.user.profile.organization
         name = request.POST.get('name', '').strip()
         if not name:
             return JsonResponse({'success': False, 'error': 'Category name is required.'})
+        if FinanceExpenseCategory.objects.filter(organization=org, name__iexact=name).exists():
+            return JsonResponse({'success': False, 'error': f"Category '{name}' already exists."})
         cat = FinanceExpenseCategory.objects.create(organization=org, name=name)
         return JsonResponse({'success': True, 'id': cat.id, 'name': cat.name})
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
 @login_required
-@page_permission_required('lead_statuses')
+@page_permission_required('finance_status')
 def edit_finance_category(request, cat_id):
     if request.method == 'POST':
         org = request.user.profile.organization
         name = request.POST.get('name', '').strip()
         if not name:
             return JsonResponse({'success': False, 'error': 'Category name is required.'})
+        if FinanceExpenseCategory.objects.filter(organization=org, name__iexact=name).exclude(id=cat_id).exists():
+            return JsonResponse({'success': False, 'error': f"Category '{name}' already exists."})
         try:
             cat = FinanceExpenseCategory.objects.get(id=cat_id, organization=org)
             cat.name = name
@@ -112,7 +119,7 @@ def edit_finance_category(request, cat_id):
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
 @login_required
-@page_permission_required('lead_statuses')
+@page_permission_required('finance_status')
 def delete_finance_category(request, cat_id):
     if request.method == 'POST':
         org = request.user.profile.organization
