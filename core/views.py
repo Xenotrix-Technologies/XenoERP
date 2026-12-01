@@ -590,8 +590,12 @@ def assign_staff_to_department(request):
 @login_required
 def settings_dashboard_view(request):
     """Central ERP settings & system control hub view."""
-    org = request.user.profile.organization if hasattr(request.user, 'profile') else None
-    
+    profile = getattr(request.user, 'profile', None)
+    if not request.user.is_superuser and not (profile and profile.has_any_settings_access):
+        messages.error(request, 'You do not have permission to access System Settings.')
+        return redirect('dashboard')
+    org = profile.organization if profile else None
+
     total_staff = UserProfile.objects.filter(organization=org).count() if org else 0
     total_roles = StaffRole.objects.filter(organization=org).count() if org else 0
     total_departments = Department.objects.filter(organization=org).count() if org else 0
@@ -615,6 +619,16 @@ def settings_dashboard_view(request):
     except Exception:
         pass
 
+    from django.db import connection
+    from .models import AuditLog
+    try:
+        connection.ensure_connection()
+        db_status = 'Operational'
+    except Exception:
+        db_status = 'Degraded'
+
+    audit_logs = AuditLog.objects.filter(organization=org).select_related('user')[:15] if org else []
+
     context = {
         'org': org,
         'total_staff': total_staff,
@@ -623,8 +637,9 @@ def settings_dashboard_view(request):
         'total_services': total_services,
         'total_leads': total_leads,
         'total_content_items': total_content_items,
+        'audit_logs': audit_logs,
         'system_version': 'v2.4 Enterprise ERP',
-        'db_status': 'Operational',
+        'db_status': db_status,
     }
     return render(request, 'settings_dashboard.html', context)
 
@@ -666,6 +681,8 @@ def role_permissions_view(request):
 
                 role_obj.permissions_json = json.dumps(normalized_perms)
                 role_obj.save()
+                from core.utils import log_audit_event
+                log_audit_event(request, 'UPDATE_ROLE_PERMISSIONS', 'core', role_obj, f"Updated permissions for role '{role_obj.name}'")
                 return JsonResponse({'success': True, 'message': f"Permissions for role '{role_obj.name}' updated successfully."})
             
             elif target_type == 'staff' and target_id:
@@ -684,6 +701,8 @@ def role_permissions_view(request):
 
                 staff_obj.custom_permissions_json = json.dumps(normalized_perms)
                 staff_obj.save()
+                from core.utils import log_audit_event
+                log_audit_event(request, 'UPDATE_EMPLOYEE_PERMISSIONS', 'core', staff_obj, f"Updated custom permissions for '{staff_obj.user.username}'")
                 return JsonResponse({'success': True, 'message': f"Permissions for '{staff_obj.user.username}' updated successfully."})
 
             return JsonResponse({'success': False, 'error': 'Missing type or id.'})

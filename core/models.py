@@ -283,7 +283,18 @@ class UserProfile(models.Model):
             ]
         elif 'developer' in role_lower:
             return page_name in ['dashboard', 'projects', 'calendar', 'support']
-        elif 'content' in role_lower or 'editor' in role_lower:
+        elif 'marketing manager' in role_lower or 'campaign manager' in role_lower or 'social media manager' in role_lower:
+            return page_name in [
+                'dashboard', 'campaigns', 'campaign', 'campaigns_status', 'campaign_status_settings',
+                'post_management', 'cms', 'content_tracker', 'editor_dashboard', 'content_settings',
+                'cms_settings', 'clients', 'projects', 'calendar'
+            ]
+        elif 'reviewer' in role_lower:
+            return page_name in [
+                'dashboard', 'cms', 'content_tracker', 'editor_dashboard',
+                'post_management', 'campaigns', 'campaign', 'calendar'
+            ]
+        elif 'content' in role_lower or 'editor' in role_lower or 'writer' in role_lower or 'designer' in role_lower:
             return page_name in [
                 'dashboard', 'cms', 'content_tracker', 'editor_dashboard', 'post_management',
                 'campaigns', 'campaign', 'calendar'

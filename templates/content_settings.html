@@ -41,6 +41,50 @@
     </div>
     {% endif %}
 
+    <!-- Workflow & Notification Settings -->
+    <form method="post" class="glass-card rounded-2xl border border-outline-variant/30 shadow-sm bg-white p-5 max-w-5xl space-y-4">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="save_workflow_settings">
+      <div class="flex items-center justify-between border-b border-outline-variant/20 pb-3">
+        <div>
+          <h3 class="font-bold text-sm text-on-surface uppercase tracking-wider">CMS Workflow &amp; Notification Settings</h3>
+          <p class="text-xs text-secondary">Configure review gates, default reviewer, revision limits, and automated notifications.</p>
+        </div>
+        <button type="submit" class="px-4 py-2 rounded-xl bg-primary text-white text-xs font-bold shadow-sm">Save Workflow Settings</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+        <label class="flex items-center gap-2 font-semibold text-on-surface">
+          <input type="checkbox" name="require_internal_review" {% if cms_settings.require_internal_review %}checked{% endif %} class="rounded">
+          Require Internal Review
+        </label>
+        <label class="flex items-center gap-2 font-semibold text-on-surface">
+          <input type="checkbox" name="require_client_approval" {% if cms_settings.require_client_approval %}checked{% endif %} class="rounded">
+          Require Client Approval
+        </label>
+        <div>
+          <label class="block text-[10px] font-bold uppercase text-outline mb-1">Max Revisions Allowed</label>
+          <input type="number" min="1" max="50" name="max_revisions_allowed" value="{{ cms_settings.max_revisions_allowed|default:5 }}" class="w-full px-3 py-1.5 rounded-lg border border-outline-variant/60">
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold uppercase text-outline mb-1">Default Reviewer</label>
+          <select name="default_reviewer_id" class="w-full px-3 py-1.5 rounded-lg border border-outline-variant/60">
+            <option value="">-- None --</option>
+            {% for s in staff %}
+            <option value="{{ s.id }}" {% if cms_settings.default_reviewer_id == s.id %}selected{% endif %}>{{ s.user.get_full_name|default:s.user.username }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <label class="flex items-center gap-2 font-semibold text-on-surface">
+          <input type="checkbox" name="notify_on_assignment" {% if cms_settings.notify_on_assignment %}checked{% endif %} class="rounded">
+          Notify on Assignment
+        </label>
+        <label class="flex items-center gap-2 font-semibold text-on-surface">
+          <input type="checkbox" name="notify_on_review" {% if cms_settings.notify_on_review %}checked{% endif %} class="rounded">
+          Notify on Review / Revision
+        </label>
+      </div>
+    </form>
+
     <!-- Categories Grid -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-5xl">
       {% for cat_key, cat_data in all_options.items %}
