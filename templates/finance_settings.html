@@ -39,11 +39,11 @@
                         <div class="w-2 h-2 rounded-full bg-emerald-400"></div>
                         <span class="text-sm text-on-surface font-medium">{{ cat.name }}</span>
                     </div>
-                    <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button type="button" onclick="openEditFinanceModal('{{ cat.id }}', '{{ cat.name|escapejs }}')" class="p-1.5 rounded-lg hover:bg-surface-variant text-outline hover:text-primary transition-colors" title="Edit Category">
+                    <div class="flex items-center gap-1">
+                        <button type="button" onclick="openEditFinanceModal('{{ cat.id }}', '{{ cat.name|escapejs }}')" class="p-1.5 rounded-lg text-slate-400 hover:bg-indigo-50 hover:text-indigo-600 transition-colors" title="Edit Category">
                             <span class="material-symbols-outlined text-[16px]">edit</span>
                         </button>
-                        <button type="button" onclick="deleteFinanceCategory('{{ cat.id }}', '{{ cat.name|escapejs }}')" class="p-1.5 rounded-lg hover:bg-red-50 text-outline hover:text-red-600 transition-colors" title="Delete Category">
+                        <button type="button" onclick="deleteFinanceCategory('{{ cat.id }}', '{{ cat.name|escapejs }}')" class="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors" title="Delete Category">
                             <span class="material-symbols-outlined text-[16px]">delete</span>
                         </button>
                     </div>
@@ -78,11 +78,11 @@
                         <div class="w-2 h-2 rounded-full bg-emerald-400"></div>
                         <span class="text-sm text-on-surface font-medium">{{ method.name }}</span>
                     </div>
-                    <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button type="button" onclick="openEditFinanceMethodModal('{{ method.id }}', '{{ method.name|escapejs }}')" class="p-1.5 rounded-lg hover:bg-surface-variant text-outline hover:text-primary transition-colors" title="Edit Payment Method">
+                    <div class="flex items-center gap-1">
+                        <button type="button" onclick="openEditFinanceMethodModal('{{ method.id }}', '{{ method.name|escapejs }}')" class="p-1.5 rounded-lg text-slate-400 hover:bg-blue-50 hover:text-blue-600 transition-colors" title="Edit Payment Method">
                             <span class="material-symbols-outlined text-[16px]">edit</span>
                         </button>
-                        <button type="button" onclick="deleteFinanceMethod('{{ method.id }}', '{{ method.name|escapejs }}')" class="p-1.5 rounded-lg hover:bg-red-50 text-outline hover:text-red-600 transition-colors" title="Delete Payment Method">
+                        <button type="button" onclick="deleteFinanceMethod('{{ method.id }}', '{{ method.name|escapejs }}')" class="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors" title="Delete Payment Method">
                             <span class="material-symbols-outlined text-[16px]">delete</span>
                         </button>
                     </div>
@@ -118,11 +118,11 @@
                             {{ status.name }}
                         </span>
                     </div>
-                    <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button type="button" onclick="openEditInvoiceStatusModal('{{ status.id }}', '{{ status.name|escapejs }}', '{{ status.color }}')" class="p-1.5 rounded-lg hover:bg-surface-variant text-outline hover:text-primary transition-colors" title="Edit Invoice Status">
+                    <div class="flex items-center gap-1">
+                        <button type="button" onclick="openEditInvoiceStatusModal('{{ status.id }}', '{{ status.name|escapejs }}', '{{ status.color_hex }}')" class="p-1.5 rounded-lg text-slate-400 hover:bg-amber-50 hover:text-amber-600 transition-colors" title="Edit Invoice Status">
                             <span class="material-symbols-outlined text-[16px]">edit</span>
                         </button>
-                        <button type="button" onclick="deleteInvoiceStatus('{{ status.id }}', '{{ status.name|escapejs }}')" class="p-1.5 rounded-lg hover:bg-red-50 text-outline hover:text-red-600 transition-colors" title="Delete Invoice Status">
+                        <button type="button" onclick="deleteInvoiceStatus('{{ status.id }}', '{{ status.name|escapejs }}')" class="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors" title="Delete Invoice Status">
                             <span class="material-symbols-outlined text-[16px]">delete</span>
                         </button>
                     </div>
@@ -485,6 +485,83 @@
                 } else {
                     if (typeof showToast === 'function') showToast(data.error || 'Failed to update payment method.', 'error');
                     else alert(data.error || 'Failed to update payment method.');
+                }
+            })
+            .catch(err => {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = originalText;
+                console.error(err);
+            });
+        });
+    }
+
+    // Invoice Status actions
+    function deleteInvoiceStatus(id, name) {
+        if (!confirm(`Are you sure you want to delete invoice status "${name}"?`)) return;
+
+        fetch(`/statuses/category/invoices/${id}/delete/`, {
+            method: 'POST',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRFToken': '{{ csrf_token }}'
+            }
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                if (typeof showToast === 'function') showToast(data.message || 'Invoice status deleted.', 'success');
+                else alert(data.message || 'Invoice status deleted.');
+                setTimeout(() => window.location.reload(), 800);
+            } else {
+                if (typeof showToast === 'function') showToast(data.error || 'Failed to delete invoice status.', 'error');
+                else alert(data.error || 'Failed to delete invoice status.');
+            }
+        })
+        .catch(err => console.error(err));
+    }
+
+    function openEditInvoiceStatusModal(id, name, color) {
+        document.getElementById('edit-invoice-status-name').value = name;
+        document.getElementById('edit-invoice-status-color').value = color && color.startsWith('#') ? color : '#64748b';
+        const form = document.getElementById('edit-invoice-status-form');
+        form.action = `/statuses/category/invoices/${id}/edit/`;
+        document.getElementById('edit-invoice-status-modal').classList.remove('hidden');
+    }
+
+    function closeEditInvoiceStatusModal() {
+        document.getElementById('edit-invoice-status-modal').classList.add('hidden');
+    }
+
+    const editInvoiceStatusForm = document.getElementById('edit-invoice-status-form');
+    if (editInvoiceStatusForm) {
+        editInvoiceStatusForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            const submitBtn = editInvoiceStatusForm.querySelector('button[type="submit"]');
+            const originalText = submitBtn.innerHTML;
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = 'Saving...';
+
+            const formData = new FormData(editInvoiceStatusForm);
+            fetch(editInvoiceStatusForm.action, {
+                method: 'POST',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-CSRFToken': formData.get('csrfmiddlewaretoken')
+                },
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = originalText;
+                if (data.success) {
+                    if (typeof showToast === 'function') showToast(data.message || 'Invoice status updated successfully!', 'success');
+                    else alert(data.message || 'Invoice status updated successfully!');
+                    closeEditInvoiceStatusModal();
+                    setTimeout(() => window.location.reload(), 800);
+                } else {
+                    if (typeof showToast === 'function') showToast(data.error || 'Failed to update invoice status.', 'error');
+                    else alert(data.error || 'Failed to update invoice status.');
                 }
             })
             .catch(err => {

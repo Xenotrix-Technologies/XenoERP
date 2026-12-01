@@ -62,7 +62,7 @@ def login_view(request):
                 request.session.set_expiry(0)
 
             next_url = request.POST.get('next') or request.GET.get('next')
-            if next_url and next_url.startswith('/') and not next_url.startswith('//'):
+            if next_url and next_url.startswith('/') and not next_url.startswith('//') and next_url != '/login/' and next_url != reverse('login'):
                 return redirect(next_url)
             return redirect(_get_landing_page_for_user(user))
         else:
@@ -181,7 +181,7 @@ def add_staff_view(request):
                 dept = None
                 if department_id:
                     dept = Department.objects.filter(id=department_id, organization=org).first()
-                UserProfile.objects.create(
+                profile = UserProfile.objects.create(
                     user=user,
                     organization=org,
                     role=role,
@@ -190,6 +190,18 @@ def add_staff_view(request):
                     location=location or None,
                     department=dept
                 )
+                try:
+                    from hr.models import EmployeeProfile
+                    EmployeeProfile.objects.create(
+                        user_profile=profile,
+                        organization=org,
+                        department=dept,
+                        employee_id=f"EMP{profile.id:04d}",
+                        date_of_joining=timezone.now().date(),
+                        salary_amount=0.00
+                    )
+                except Exception:
+                    pass
                 try:
                     SystemNotification.objects.create(user=request.user, message=f"Staff member '{first_name or username}' created successfully.", type='success')
                 except Exception:
@@ -333,64 +345,76 @@ def edit_staff_view(request, profile_id):
 def delete_staff_ajax(request, profile_id):
     """AJAX endpoint to delete a staff member."""
     if request.method == 'POST':
-        org = request.user.profile.organization
         try:
-            profile = UserProfile.objects.get(id=profile_id, organization=org)
+            if connection.connection is not None and getattr(connection.connection, 'get_transaction_status', lambda: 0)() == 3:
+                connection.close()
+            else:
+                connection.rollback()
+        except Exception:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+        org = getattr(getattr(request.user, 'profile', None), 'organization', None)
+
+        try:
+            if request.user.is_superuser:
+                profile = UserProfile.objects.get(id=profile_id)
+            else:
+                profile = UserProfile.objects.get(id=profile_id, organization=org)
+
             if profile.user == request.user:
                 return JsonResponse({'success': False, 'error': 'You cannot delete your own profile.'})
 
             user = profile.user
             with transaction.atomic():
-                with connection.cursor() as cursor:
+                # Clear ManyToMany relations
+                profile.assigned_tasks.clear()
+
+                # Clean child records and references
+                from leads.models import Lead
+                from support.models import Ticket
+                from content_tracker.models import ContentItem
+                from finance.models import Quotation, QuotationActivity, Income, Expense, DeletedIncome, DeletedExpense, QuotationVersion
+                from activities.models import TaskComment, TaskFile, Event, WhatsAppMessage
+                from hr.models import EmployeeProfile, Attendance, LeaveRequest, Payroll
+
+                Lead.objects.filter(owner=profile).update(owner=None)
+                Ticket.objects.filter(assignee=profile).update(assignee=None)
+                ContentItem.objects.filter(editor=profile).update(editor=None)
+                Quotation.objects.filter(prepared_by=profile).update(prepared_by=None)
+                QuotationActivity.objects.filter(user=profile).update(user=None)
+
+                # Clean HR records
+                EmployeeProfile.objects.filter(user_profile=profile).delete()
+                Attendance.objects.filter(user_profile=profile).delete()
+                LeaveRequest.objects.filter(user_profile=profile).delete()
+                Payroll.objects.filter(user_profile=profile).delete()
+
+                # Clean user-level references
+                if user:
+                    SystemNotification.objects.filter(user=user).delete()
+                    TaskComment.objects.filter(user=user).delete()
+                    Event.objects.filter(owner=user).delete()
+                    TaskFile.objects.filter(uploaded_by=user).update(uploaded_by=None)
+                    WhatsAppMessage.objects.filter(user=user).update(user=None)
+                    Income.objects.filter(deleted_by=user).update(deleted_by=None)
+                    Expense.objects.filter(deleted_by=user).update(deleted_by=None)
+                    DeletedIncome.objects.filter(deleted_by=user).update(deleted_by=None)
+                    DeletedExpense.objects.filter(deleted_by=user).update(deleted_by=None)
+                    QuotationVersion.objects.filter(created_by=user).update(created_by=None)
                     try:
-                        cursor.execute("SELECT id FROM hr_employees WHERE user_profile_id = %s", [profile.id])
-                        emp_ids = [row[0] for row in cursor.fetchall()]
-                        if emp_ids:
-                            cursor.execute("UPDATE hr_employees SET reporting_manager_id = NULL WHERE reporting_manager_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_employee_documents WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_attendance_corrections WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_onboarding_processes WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_performance_goals WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_resignations WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_leave_balances WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_performance_reviews WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_attendance WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_leave_requests WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_payrolls WHERE employee_id = ANY(%s)", [emp_ids])
-                            cursor.execute("DELETE FROM hr_employees WHERE id = ANY(%s)", [emp_ids])
+                        from projects.models import AgreementVersion
+                        AgreementVersion.objects.filter(created_by=user).update(created_by=None)
                     except Exception:
                         pass
 
-                    for table_cleanup in [
-                        ("hr_branches", "manager_id"),
-                        ("hr_candidate_interviews", "interviewer_id"),
-                        ("hr_audit_logs", "actor_id"),
-                        ("hr_employee_documents", "verified_by_id"),
-                        ("hr_attendance_corrections", "reviewed_by_id"),
-                        ("hr_onboarding_tasks", "assigned_to_id"),
-                        ("hr_performance_reviews", "reviewer_id"),
-                        ("hr_leave_requests", "hr_approval_by_id"),
-                        ("hr_leave_requests", "manager_approval_by_id"),
-                        ("quotations", "prepared_by_id"),
-                        ("content_items", "editor_id"),
-                        ("tickets", "assignee_id"),
-                        ("leads", "owner_id"),
-                    ]:
-                        try:
-                            cursor.execute(f"UPDATE {table_cleanup[0]} SET {table_cleanup[1]} = NULL WHERE {table_cleanup[1]} = %s", [profile.id])
-                        except Exception:
-                            pass
-
-                    for delete_table in ["hr_notifications", "quotation_activities", "tasks_assignees"]:
-                        try:
-                            col = "recipient_id" if delete_table == "hr_notifications" else ("user_id" if delete_table == "quotation_activities" else "userprofile_id")
-                            cursor.execute(f"DELETE FROM {delete_table} WHERE {col} = %s", [profile.id])
-                        except Exception:
-                            pass
-
+                # Cleanly delete profile and associated user
                 profile.delete()
                 if user:
                     user.delete()
+
             return JsonResponse({'success': True, 'message': 'Staff member deleted successfully.'})
         except UserProfile.DoesNotExist:
             return JsonResponse({'success': False, 'error': 'Staff member not found.'})
@@ -625,16 +649,42 @@ def role_permissions_view(request):
             perms = data.get('permissions')
             
             if target_type == 'role' and target_id:
-                role_obj = StaffRole.objects.get(organization=org, name=target_id)
-                role_obj.permissions_json = json.dumps(perms)
+                role_obj = StaffRole.objects.filter(organization=org, name__iexact=str(target_id).strip()).first()
+                if not role_obj and str(target_id).isdigit():
+                    role_obj = StaffRole.objects.filter(organization=org, id=int(target_id)).first()
+                if not role_obj:
+                    return JsonResponse({'success': False, 'error': f"Role '{target_id}' not found."})
+
+                # Store normalized permissions dictionary
+                normalized_perms = dict(perms) if isinstance(perms, dict) else {}
+                for k, v in list(normalized_perms.items()):
+                    if '_' in k:
+                        # Extract suffix after first prefix (e.g. "sales executive_leads" -> "leads")
+                        parts = k.split('_', 1)
+                        if len(parts) == 2 and parts[1] not in normalized_perms:
+                            normalized_perms[parts[1]] = v
+
+                role_obj.permissions_json = json.dumps(normalized_perms)
                 role_obj.save()
-                return JsonResponse({'success': True, 'message': f"Permissions for role '{target_id}' updated successfully."})
+                return JsonResponse({'success': True, 'message': f"Permissions for role '{role_obj.name}' updated successfully."})
             
             elif target_type == 'staff' and target_id:
-                staff_obj = UserProfile.objects.get(organization=org, id=target_id)
-                staff_obj.custom_permissions_json = json.dumps(perms)
+                staff_obj = UserProfile.objects.filter(organization=org, id=target_id).first()
+                if not staff_obj and str(target_id).isdigit():
+                    staff_obj = UserProfile.objects.filter(organization=org, user__id=int(target_id)).first()
+                if not staff_obj:
+                    return JsonResponse({'success': False, 'error': f"Staff member '{target_id}' not found."})
+
+                normalized_perms = dict(perms) if isinstance(perms, dict) else {}
+                for k, v in list(normalized_perms.items()):
+                    if '_' in k:
+                        parts = k.split('_', 1)
+                        if len(parts) == 2 and parts[1] not in normalized_perms:
+                            normalized_perms[parts[1]] = v
+
+                staff_obj.custom_permissions_json = json.dumps(normalized_perms)
                 staff_obj.save()
-                return JsonResponse({'success': True, 'message': "Permissions for staff updated successfully."})
+                return JsonResponse({'success': True, 'message': f"Permissions for '{staff_obj.user.username}' updated successfully."})
 
             return JsonResponse({'success': False, 'error': 'Missing type or id.'})
         except Exception as e:
