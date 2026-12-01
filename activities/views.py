@@ -225,12 +225,11 @@ def edit_task(request, task_id):
             if lead_id and lead_id != 'inhouse':
                 try:
                     task.lead = Lead.objects.get(id=int(lead_id), organization=org)
-                    task.organization = None
                 except (ValueError, Lead.DoesNotExist):
                     pass
             elif lead_id == 'inhouse':
                 task.lead = None
-                task.organization = org
+            task.organization = org
 
             assignee_ids = request.POST.getlist('assignees')
             if assignee_ids:
@@ -678,26 +677,41 @@ def move_task_status(request, task_id):
 
         target_completed = False
         target_status_obj = None
-        if status_val in ['Completed', 'complete', 'complete_toggle']:
+        from projects.models import ProjectStatus
+        norm_val = str(status_val).strip().lower()
+
+        if norm_val in ['completed', 'complete', 'complete_toggle']:
             target_completed = True
-            try:
-                from projects.models import ProjectStatus
-                target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact='Completed').first()
-            except Exception:
-                pass
+            target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact='Completed').first()
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='Completed', color='#10b981', position=5)
+        elif norm_val in ['backlog', 'todo', 'not started', 'planning']:
+            target_completed = False
+            for cand in [status_val.strip(), 'Not Started', 'Planning', 'Backlog', 'Todo']:
+                target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=cand).first()
+                if target_status_obj:
+                    break
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='Not Started', color='#94a3b8', position=0)
+        elif norm_val in ['review', 'under review', 'review & qa']:
+            target_completed = False
+            for cand in [status_val.strip(), 'Under Review', 'Review']:
+                target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=cand).first()
+                if target_status_obj:
+                    break
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='Under Review', color='#8b5cf6', position=4)
         else:
-            try:
-                from projects.models import ProjectStatus
-                if str(status_val).isdigit():
-                    target_status_obj = ProjectStatus.objects.filter(id=int(status_val), organization=org).first()
-                if not target_status_obj:
-                    target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=status_val).first()
-            except Exception:
-                pass
+            if str(status_val).isdigit():
+                target_status_obj = ProjectStatus.objects.filter(id=int(status_val), organization=org).first()
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=status_val.strip()).first()
+            if not target_status_obj and norm_val == 'in progress':
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='In Progress', color='#f59e0b', position=2)
             if target_status_obj:
-                target_completed = (target_status_obj.name.lower() == 'completed')
+                target_completed = (target_status_obj.name.strip().lower() == 'completed')
             else:
-                target_completed = (str(status_val).lower() == 'completed')
+                target_completed = (norm_val == 'completed')
 
         if target_completed and task.has_incomplete_mandatory_deliverables:
             override = request.POST.get('override') == 'true'
@@ -717,6 +731,8 @@ def move_task_status(request, task_id):
         if target_status_obj:
             task.status = target_status_obj
         task.completed = target_completed
+        if not task.organization_id:
+            task.organization = org
 
         task.save()
         status_name = task.status.name if task.status else ("Completed" if task.completed else "In Progress")

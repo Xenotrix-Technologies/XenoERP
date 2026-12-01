@@ -274,3 +274,86 @@ class XenoERPWorkflowAuditTests(TestCase):
         self.assertEqual(sel_resp.status_code, 200)
         self.assertEqual(len(sel_resp.json()['results']), 1)
         self.assertEqual(sel_resp.json()['results'][0]['company'], 'TargetCo')
+
+    def test_11_projects_and_tasks_all_views_and_board_moving(self):
+        self.client_http.force_login(self.admin_user)
+        client_lead = Lead.objects.create(
+            organization=self.org, name='Vines Owner', company='THE VINES',
+            phone_number='9888777666', is_client=True, qualification_status='Qualified', status='Active'
+        )
+
+        # 1. Create project
+        r_add = self.client_http.post(reverse('add_task'), {
+            'lead_id': client_lead.id,
+            'title': 'THE VINES',
+            'description': 'Full project test',
+            'due_date': (date.today() + timedelta(days=14)).isoformat(),
+            'priority': 'High',
+            'status_id': self.status_in_progress.id,
+            'ajax': 'true',
+        }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(r_add.status_code, 200)
+        task = Task.objects.get(title='THE VINES')
+
+        # 2. Edit project (regression check for organization_id not-null)
+        r_edit = self.client_http.post(reverse('edit_task', args=[task.id]), {
+            'lead_id': client_lead.id,
+            'title': 'THE VINES Updated',
+            'description': 'Updated desc',
+            'priority': 'Medium',
+            'status_id': self.status_in_progress.id,
+            'due_date': (date.today() + timedelta(days=21)).isoformat(),
+        }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(r_edit.status_code, 200)
+        self.assertTrue(r_edit.json()['success'])
+        task.refresh_from_db()
+        self.assertEqual(task.organization, self.org)
+
+        # 3. Board moving across all 4 Kanban columns: Backlog -> In Progress -> Review -> Completed
+        for col_name, ctx_key in [
+            ('Backlog', 'backlog_tasks'),
+            ('In Progress', 'in_progress_tasks'),
+            ('Review', 'review_tasks'),
+            ('Completed', 'completed_tasks'),
+        ]:
+            mv = self.client_http.post(reverse('move_task_status', args=[task.id]), {
+                'status': col_name,
+            }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+            self.assertEqual(mv.status_code, 200, f"Move to {col_name} failed: {mv.content}")
+            self.assertTrue(mv.json()['success'])
+
+            pv = self.client_http.get(reverse('projects'), {'tab': 'board'})
+            self.assertEqual(pv.status_code, 200)
+            col_ids = [t.id for t in pv.context[ctx_key]]
+            self.assertIn(task.id, col_ids, f"Task missing from {ctx_key} after moving to {col_name}")
+
+        # 4. Star, Details JSON, Comments, Milestones & Todos CRUD
+        self.assertTrue(self.client_http.post(reverse('toggle_task_star', args=[task.id]), {}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['is_starred'])
+        self.assertEqual(self.client_http.get(reverse('task_details_json', args=[task.id])).status_code, 200)
+        self.assertTrue(self.client_http.post(reverse('add_task_comment', args=[task.id]), {'message': 'Sprint check-in'}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertEqual(self.client_http.get(reverse('get_task_comments', args=[task.id])).status_code, 200)
+
+        m_res = self.client_http.post(reverse('add_task_milestone', args=[task.id]), {'title': 'M1', 'due_date': date.today().isoformat()}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()
+        self.assertTrue(m_res['success'])
+        m_id = m_res['milestone']['id']
+        self.assertTrue(self.client_http.post(reverse('edit_task_milestone', args=[m_id]), {'title': 'M1 Edited'}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertTrue(self.client_http.post(reverse('reschedule_task_milestone', args=[m_id]), {'due_date': (date.today() + timedelta(days=5)).isoformat()}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertTrue(self.client_http.post(reverse('toggle_task_milestone', args=[m_id]), {}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+
+        t_res = self.client_http.post(reverse('add_task_todo', args=[task.id]), {'title': 'D1', 'milestone_id': m_id}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()
+        self.assertTrue(t_res['success'])
+        t_id = t_res['todo']['id']
+        self.assertTrue(self.client_http.post(reverse('edit_task_todo', args=[t_id]), {'title': 'D1 Edited'}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertTrue(self.client_http.post(reverse('toggle_task_todo', args=[t_id]), {}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertTrue(self.client_http.post(reverse('delete_task_todo', args=[t_id]), {}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertTrue(self.client_http.post(reverse('delete_task_milestone', args=[m_id]), {}, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+
+        # 5. All project sub-pages render 200
+        for url_name in ['projects', 'project_board', 'project_tasks', 'project_timeline', 'project_milestones', 'project_files', 'project_time_tracking', 'project_reports']:
+            self.assertEqual(self.client_http.get(reverse(url_name)).status_code, 200, f"{url_name} failed")
+
+        # 6. Delete project
+        r_del = self.client_http.post(reverse('delete_task', args=[task.id]), {}, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(r_del.status_code, 200)
+        self.assertFalse(Task.objects.filter(id=task.id).exists())
+

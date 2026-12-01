@@ -2464,24 +2464,38 @@
         document.getElementById('edit-task-modal').classList.add('hidden');
     }
 
-    function moveTaskStatus(taskId, statusValue, event) {
+    function moveTaskStatus(taskId, statusValue, event, forceOverride) {
         if (event) event.stopPropagation();
         if (!statusValue) return;
 
         const formData = new FormData();
         formData.append('status', statusValue);
+        if (forceOverride) {
+            formData.append('override', 'true');
+            formData.append('override_reason', 'Authorized board status override');
+        }
 
         fetch(`/task/${taskId}/move-status/`, {
             method: 'POST',
             headers: {
-                'X-CSRFToken': getCookie('csrftoken')
+                'X-CSRFToken': getCookie('csrftoken'),
+                'X-Requested-With': 'XMLHttpRequest'
             },
             body: formData
         })
         .then(res => res.json())
         .then(data => {
             if (data.success) {
-                window.location.reload();
+                const url = new URL(window.location.href);
+                const boardBtn = document.getElementById('tab-btn-board');
+                if (boardBtn && !document.getElementById('view-board').classList.contains('hidden')) {
+                    url.searchParams.set('tab', 'board');
+                }
+                window.location.href = url.toString();
+            } else if (data.requires_override && !forceOverride) {
+                if (confirm((data.error || 'Mandatory deliverables remain incomplete.') + '\n\nOverride and mark as Completed anyway?')) {
+                    moveTaskStatus(taskId, statusValue, null, true);
+                }
             } else {
                 alert(data.error || 'Failed to update task status.');
             }
@@ -2494,7 +2508,8 @@
         fetch(`/task/${taskId}/toggle-star/`, {
             method: 'POST',
             headers: {
-                'X-CSRFToken': getCookie('csrftoken')
+                'X-CSRFToken': getCookie('csrftoken'),
+                'X-Requested-With': 'XMLHttpRequest'
             }
         })
         .then(res => res.json())

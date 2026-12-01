@@ -556,6 +556,28 @@ def client_status_settings(request):
 
 # ── Projects Views ───────────────────────────────────────────────────────────
 
+def _bucket_board_tasks(tasks):
+    """Partition projects into mutually-exclusive Kanban columns matching all ProjectStatus names."""
+    completed_tasks = tasks.filter(Q(completed=True) | Q(status__name__iexact='Completed'))
+    active_tasks = tasks.exclude(Q(completed=True) | Q(status__name__iexact='Completed'))
+    backlog_tasks = active_tasks.filter(
+        Q(status__name__iexact='Backlog') |
+        Q(status__name__iexact='Not Started') |
+        Q(status__name__iexact='Planning') |
+        Q(status__name__iexact='On Hold')
+    )
+    todo_tasks = active_tasks.filter(status__name__iexact='Todo')
+    review_tasks = active_tasks.filter(Q(status__name__iexact='Review') | Q(status__name__iexact='Under Review'))
+    in_progress_tasks = active_tasks.exclude(
+        id__in=backlog_tasks.values('id')
+    ).exclude(
+        id__in=todo_tasks.values('id')
+    ).exclude(
+        id__in=review_tasks.values('id')
+    )
+    return backlog_tasks, todo_tasks, in_progress_tasks, review_tasks, completed_tasks
+
+
 @login_required
 @page_permission_required('projects')
 def projects_view(request):
@@ -629,11 +651,7 @@ def projects_view(request):
     else:
         tasks = tasks.order_by('due_date')
 
-    backlog_tasks = tasks.filter(status__name__iexact='Backlog')
-    todo_tasks = tasks.filter(status__name__iexact='Todo')
-    in_progress_tasks = tasks.filter(Q(status__name__iexact='In Progress') | (Q(status__isnull=True) & Q(completed=False)))
-    review_tasks = tasks.filter(status__name__iexact='Review')
-    completed_tasks = tasks.filter(Q(completed=True) | Q(status__name__iexact='Completed'))
+    backlog_tasks, todo_tasks, in_progress_tasks, review_tasks, completed_tasks = _bucket_board_tasks(tasks)
 
     task_activities = Activity.objects.filter(
         Q(lead__organization=org) | Q(lead__isnull=True),
@@ -691,11 +709,7 @@ def project_board_view(request):
     in_progress_projects = tasks.filter(Q(completed=False) & ~Q(status__name__iexact='Completed')).count()
     team_members_count = staff.count()
 
-    backlog_tasks = tasks.filter(status__name__iexact='Backlog')
-    todo_tasks = tasks.filter(status__name__iexact='Todo')
-    in_progress_tasks = tasks.filter(Q(status__name__iexact='In Progress') | (Q(status__isnull=True) & Q(completed=False)))
-    review_tasks = tasks.filter(status__name__iexact='Review')
-    completed_tasks = tasks.filter(Q(completed=True) | Q(status__name__iexact='Completed'))
+    backlog_tasks, todo_tasks, in_progress_tasks, review_tasks, completed_tasks = _bucket_board_tasks(tasks)
 
     return render(request, 'project_board.html', {
         'tasks': tasks,
