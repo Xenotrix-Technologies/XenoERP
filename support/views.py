@@ -39,7 +39,8 @@ def create_ticket(request):
         priority = request.POST.get('priority', 'Medium')
         status = request.POST.get('status', 'Open')
         assignee_id = request.POST.get('assignee')
-        project_id = request.POST.get('project')
+        client_id = request.POST.get('client_id') or request.POST.get('lead_id')
+        project_id = request.POST.get('project') or request.POST.get('project_id')
 
         assignee = None
         if assignee_id:
@@ -48,11 +49,22 @@ def create_ticket(request):
             except (ValueError, UserProfile.DoesNotExist):
                 pass
 
+        client = None
+        if client_id:
+            try:
+                from leads.models import Lead
+                client = Lead.objects.filter(id=int(client_id), organization=org).first()
+            except Exception:
+                pass
+
         project = None
         if project_id:
             try:
                 from activities.models import Task
-                project = Task.objects.get(id=int(project_id), lead__organization=org)
+                from django.db.models import Q
+                project = Task.objects.filter(id=int(project_id)).filter(Q(organization=org) | Q(lead__organization=org)).first()
+                if project and not client and project.lead:
+                    client = project.lead
             except Exception:
                 pass
 
@@ -67,6 +79,7 @@ def create_ticket(request):
             priority=priority,
             status=status,
             assignee=assignee,
+            client=client,
             project=project
         )
 

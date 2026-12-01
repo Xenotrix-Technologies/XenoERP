@@ -106,7 +106,7 @@ def dashboard_view(request):
 
     # Base QuerySets across ERP Modules
     leads_all_qs = Lead.objects.filter(organization=org)
-    invoices_all_qs = Invoice.objects.filter(organization=org)
+    invoices_all_qs = Invoice.objects.filter(organization=org).exclude(status__iexact='Cancelled')
     incomes_all_qs = Income.objects.filter(organization=org, is_deleted=False)
     expenses_all_qs = Expense.objects.filter(organization=org, is_deleted=False)
     tasks_all_qs = Task.objects.filter(Q(organization=org) | Q(lead__organization=org))
@@ -151,28 +151,20 @@ def dashboard_view(request):
     all_time_paid = float(invoices_all_qs.aggregate(Sum('amount_paid'))['amount_paid__sum'] or 0.0)
     all_time_due = float(invoices_all_qs.aggregate(Sum('balance_due'))['balance_due__sum'] or 0.0)
     all_time_expenses = float(expenses_all_qs.aggregate(Sum('amount'))['amount__sum'] or 0.0)
-    all_time_profit = (all_time_income if all_time_income > 0 else all_time_paid) - all_time_expenses
+    all_time_profit = all_time_income - all_time_expenses
 
-    # Total Revenue prioritizes real Income received, else Invoice billing, else won lead values
-    if inc_sum > 0:
-        total_revenue = inc_sum
-    elif inv_billed_sum > 0:
-        total_revenue = inv_billed_sum
-    else:
-        won_leads_period = period_leads_qs.filter(stage='Won')
-        total_revenue = float(won_leads_period.aggregate(Sum('value'))['value__sum'] or 0.0)
+    # Total Revenue strictly uses real received Income (never unpaid invoices)
+    total_revenue = inc_sum
 
     total_invoiced = inv_billed_sum if period != 'all' else all_time_invoiced
     total_invoiced_paid = inv_paid_sum if period != 'all' else all_time_paid
     total_invoiced_due = inv_due_sum if period != 'all' else all_time_due
     total_expenses = exp_sum if period != 'all' else all_time_expenses
-    net_profit = (inc_sum if inc_sum > 0 else inv_paid_sum) - exp_sum if period != 'all' else all_time_profit
+    net_profit = (inc_sum - exp_sum) if period != 'all' else all_time_profit
 
-    # Revenue Trend
+    # Revenue Trend (strictly from actual Income received)
     if prev_incomes_qs is not None:
         prev_rev = float(prev_incomes_qs.aggregate(Sum('amount'))['amount__sum'] or 0.0)
-        if prev_rev == 0:
-            prev_rev = float(prev_invoices_qs.aggregate(Sum('grand_total'))['grand_total__sum'] or 0.0)
         if prev_rev > 0:
             revenue_trend = round(((total_revenue - prev_rev) / prev_rev) * 100, 1)
         else:
@@ -183,9 +175,6 @@ def dashboard_view(request):
         first_day_last_month = last_day_last_month.replace(day=1)
         rev_m1 = float(incomes_all_qs.filter(date__gte=first_day_this_month.date()).aggregate(Sum('amount'))['amount__sum'] or 0.0)
         rev_m2 = float(incomes_all_qs.filter(date__gte=first_day_last_month.date(), date__lt=first_day_this_month.date()).aggregate(Sum('amount'))['amount__sum'] or 0.0)
-        if rev_m1 == 0 and rev_m2 == 0:
-            rev_m1 = float(invoices_all_qs.filter(invoice_date__gte=first_day_this_month.date()).aggregate(Sum('grand_total'))['grand_total__sum'] or 0.0)
-            rev_m2 = float(invoices_all_qs.filter(invoice_date__gte=first_day_last_month.date(), invoice_date__lt=first_day_this_month.date()).aggregate(Sum('grand_total'))['grand_total__sum'] or 0.0)
         if rev_m1 == 0 and rev_m2 > 0:
             month_before = (first_day_last_month - timedelta(days=1)).replace(day=1)
             rev_m0 = float(incomes_all_qs.filter(date__gte=month_before.date(), date__lt=first_day_last_month.date()).aggregate(Sum('amount'))['amount__sum'] or 0.0)
@@ -221,13 +210,23 @@ def dashboard_view(request):
         conversion_rate = round((total_clients_in_period / all_accounts_in_period * 100) if all_accounts_in_period > 0 else 0.0, 1)
     conversion_trend = 0.0
 
-    # 4. Tasks (Includes organization tasks + lead tasks)
+    # 4. Tasks & Sprint Deliverables (Includes organization tasks + lead tasks)
+    from activities.models import TaskTodo
     tasks_qs = tasks_all_qs
     active_tasks_count = tasks_qs.filter(completed=False).count()
     completed_tasks_count = tasks_qs.filter(completed=True).count()
     tasks_due_today = tasks_qs.filter(completed=False, due_date=today_start.date()).count() if hasattr(Task, 'due_date') else 0
     total_tasks_count = tasks_qs.count()
     task_completion_rate = round((completed_tasks_count / total_tasks_count * 100) if total_tasks_count > 0 else 0.0, 1)
+
+    deliverables_qs = TaskTodo.objects.filter(task__in=tasks_qs)
+    pending_deliverables_count = deliverables_qs.filter(completed=False).count()
+    overdue_deliverables_count = deliverables_qs.filter(completed=False, due_date__lt=today_start.date()).count()
+
+    qualified_leads_count = leads_all_qs.filter(is_client=False, qualification_status='Qualified').count()
+    converted_leads_count = leads_all_qs.filter(is_client=True).count()
+    monthly_income = float(incomes_all_qs.filter(date__gte=first_day_this_month.date()).aggregate(Sum('amount'))['amount__sum'] or 0.0)
+    monthly_expenses = float(expenses_all_qs.filter(date__gte=first_day_this_month.date()).aggregate(Sum('amount'))['amount__sum'] or 0.0)
 
     pending_tasks_list = []
     for t in tasks_qs.filter(completed=False).order_by('due_date', '-created_at')[:8]:
@@ -307,8 +306,6 @@ def dashboard_view(request):
             d_start = timezone.make_aware(datetime.combine(d, datetime.min.time()))
             d_end = timezone.make_aware(datetime.combine(d, datetime.max.time()))
             d_rev = float(incomes_all_qs.filter(date=d).aggregate(Sum('amount'))['amount__sum'] or 0.0)
-            if d_rev == 0:
-                d_rev = float(invoices_all_qs.filter(invoice_date=d).aggregate(Sum('grand_total'))['grand_total__sum'] or 0.0)
             d_cnt = leads_all_qs.filter(is_client=True, created_at__gte=d_start, created_at__lte=d_end).count()
             d_leads_cnt = leads_all_qs.filter(is_client=False, created_at__gte=d_start, created_at__lte=d_end).count()
             
@@ -322,8 +319,6 @@ def dashboard_view(request):
             d_start = timezone.make_aware(datetime.combine(d, datetime.min.time()))
             d_end = timezone.make_aware(datetime.combine(d, datetime.max.time()))
             d_rev = float(incomes_all_qs.filter(date=d).aggregate(Sum('amount'))['amount__sum'] or 0.0)
-            if d_rev == 0:
-                d_rev = float(invoices_all_qs.filter(invoice_date=d).aggregate(Sum('grand_total'))['grand_total__sum'] or 0.0)
             d_cnt = leads_all_qs.filter(is_client=True, created_at__gte=d_start, created_at__lte=d_end).count()
             d_leads_cnt = leads_all_qs.filter(is_client=False, created_at__gte=d_start, created_at__lte=d_end).count()
             
@@ -333,14 +328,14 @@ def dashboard_view(request):
             trend_leads.append(d_leads_cnt)
     elif chart_range == '1y':
         for i in range(11, -1, -1):
-            m_date = (today_start.replace(day=1) - timedelta(days=i*30)).replace(day=1)
-            if m_date.month == 12:
-                next_m = m_date.replace(year=m_date.year+1, month=1)
-            else:
-                next_m = m_date.replace(month=m_date.month+1)
+            t_month = today_start.month - i
+            t_year = today_start.year
+            while t_month <= 0:
+                t_month += 12
+                t_year -= 1
+            m_date = today_start.replace(year=t_year, month=t_month, day=1)
+            next_m = m_date.replace(year=t_year + 1, month=1) if t_month == 12 else m_date.replace(month=t_month + 1)
             m_rev = float(incomes_all_qs.filter(date__gte=m_date.date(), date__lt=next_m.date()).aggregate(Sum('amount'))['amount__sum'] or 0.0)
-            if m_rev == 0:
-                m_rev = float(invoices_all_qs.filter(invoice_date__gte=m_date.date(), invoice_date__lt=next_m.date()).aggregate(Sum('grand_total'))['grand_total__sum'] or 0.0)
             m_cnt = leads_all_qs.filter(is_client=True, created_at__gte=m_date, created_at__lt=next_m).count()
             m_leads_cnt = leads_all_qs.filter(is_client=False, created_at__gte=m_date, created_at__lt=next_m).count()
             
@@ -350,14 +345,14 @@ def dashboard_view(request):
             trend_leads.append(m_leads_cnt)
     else: # '6m' default or 'all'
         for i in range(5, -1, -1):
-            m_date = (today_start.replace(day=1) - timedelta(days=i*30)).replace(day=1)
-            if m_date.month == 12:
-                next_m = m_date.replace(year=m_date.year+1, month=1)
-            else:
-                next_m = m_date.replace(month=m_date.month+1)
+            t_month = today_start.month - i
+            t_year = today_start.year
+            while t_month <= 0:
+                t_month += 12
+                t_year -= 1
+            m_date = today_start.replace(year=t_year, month=t_month, day=1)
+            next_m = m_date.replace(year=t_year + 1, month=1) if t_month == 12 else m_date.replace(month=t_month + 1)
             m_rev = float(incomes_all_qs.filter(date__gte=m_date.date(), date__lt=next_m.date()).aggregate(Sum('amount'))['amount__sum'] or 0.0)
-            if m_rev == 0:
-                m_rev = float(invoices_all_qs.filter(invoice_date__gte=m_date.date(), invoice_date__lt=next_m.date()).aggregate(Sum('grand_total'))['grand_total__sum'] or 0.0)
             m_cnt = leads_all_qs.filter(is_client=True, created_at__gte=m_date, created_at__lt=next_m).count()
             m_leads_cnt = leads_all_qs.filter(is_client=False, created_at__gte=m_date, created_at__lt=next_m).count()
             
@@ -467,15 +462,27 @@ def dashboard_view(request):
                 'total_invoiced': total_invoiced,
                 'total_invoiced_paid': total_invoiced_paid,
                 'total_invoiced_due': total_invoiced_due,
+        'qualified_leads_count': qualified_leads_count,
+        'converted_leads_count': converted_leads_count,
+        'pending_deliverables_count': pending_deliverables_count,
+        'overdue_deliverables_count': overdue_deliverables_count,
+        'monthly_income': monthly_income,
+        'monthly_expenses': monthly_expenses,
                 'total_expenses': total_expenses,
                 'net_profit': net_profit,
                 'total_leads': total_leads,
+                'qualified_leads_count': qualified_leads_count,
+                'converted_leads_count': converted_leads_count,
                 'leads_trend': leads_trend,
                 'leads_this_month': leads_this_month,
                 'conversion_rate': conversion_rate,
                 'conversion_trend': conversion_trend,
                 'active_tasks_count': active_tasks_count,
                 'completed_tasks_count': completed_tasks_count,
+                'pending_deliverables_count': pending_deliverables_count,
+                'overdue_deliverables_count': overdue_deliverables_count,
+                'monthly_income': monthly_income,
+                'monthly_expenses': monthly_expenses,
                 'tasks_due_today': tasks_due_today,
                 'task_completion_rate': task_completion_rate,
                 'active_deals_count': active_deals_count,
@@ -528,6 +535,12 @@ def dashboard_view(request):
         'total_invoiced': total_invoiced,
         'total_invoiced_paid': total_invoiced_paid,
         'total_invoiced_due': total_invoiced_due,
+        'qualified_leads_count': qualified_leads_count,
+        'converted_leads_count': converted_leads_count,
+        'pending_deliverables_count': pending_deliverables_count,
+        'overdue_deliverables_count': overdue_deliverables_count,
+        'monthly_income': monthly_income,
+        'monthly_expenses': monthly_expenses,
         'total_expenses': total_expenses,
         'net_profit': net_profit,
         'total_leads': total_leads,

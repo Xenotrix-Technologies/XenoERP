@@ -22,8 +22,11 @@ class ContentItem(models.Model):
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='content_items')
     client = models.ForeignKey('leads.Lead', on_delete=models.CASCADE, related_name='content_items')
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='content_items')
     video_title = models.CharField(max_length=255)
     editor = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='edited_content')
+    approved_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='approved_content')
+    approved_at = models.DateTimeField(null=True, blank=True)
     date_received = models.DateField(null=True, blank=True)
     due_date = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='Pending')

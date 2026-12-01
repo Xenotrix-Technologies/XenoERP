@@ -26,6 +26,8 @@ class Campaign(models.Model):
     ]
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='campaigns')
+    client = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='campaigns')
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='campaigns')
     name = models.CharField(max_length=255)
     status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='Active')
     is_active = models.BooleanField(default=True)

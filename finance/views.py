@@ -134,6 +134,7 @@ def delete_finance_category(request, cat_id):
 
 
 @login_required
+@page_permission_required('finance_dashboard')
 def finance_dashboard_view(request):
     org = getattr(getattr(request.user, 'profile', None), 'organization', None)
     if not org:
@@ -200,15 +201,18 @@ def finance_dashboard_view(request):
     else:
         expenses_mom = 100 if expenses_this_month > 0 else 0
 
-    # 8. Profitability Metrics
-    net_profit = total_revenue - total_expenses
+    # 8. Profitability Metrics (includes all outflows: Expenses + Paid Partner Payouts)
+    net_profit = total_revenue - total_outflow
     profit_margin = (net_profit / total_revenue) * 100 if total_revenue > 0 else 0
 
-    # 9. Invoice Data
-    invoices = Invoice.objects.filter(organization=org)
+    # 9. Invoice Data (excluding Cancelled invoices)
+    invoices = Invoice.objects.filter(organization=org).exclude(status__iexact='Cancelled')
     outstanding_invoices_count = invoices.exclude(status__iexact='Paid').count()
-    pending_payments_amount = sum(float(inv.balance_due if (inv.balance_due > 0 or inv.amount_paid > 0) else inv.grand_total) for inv in invoices.exclude(status__iexact='Paid'))
-    total_invoices_count = invoices.count()
+    pending_payments_amount = sum(
+        max(0.0, float(inv.balance_due if (inv.balance_due > 0 or inv.amount_paid > 0) else inv.grand_total))
+        for inv in invoices.exclude(status__iexact='Paid')
+    )
+    total_invoices_count = Invoice.objects.filter(organization=org).count()
 
     # 10. Chart Data (Cash Flow Trend)
     months_labels = []
@@ -345,6 +349,7 @@ def finance_dashboard_view(request):
 
 
 @login_required
+@page_permission_required('finance_income')
 def finance_income_view(request):
     if request.method == 'POST' and request.FILES.get('csv_file'):
         csv_file = request.FILES['csv_file']
@@ -486,28 +491,48 @@ def export_incomes_csv(request):
     return response
 
 @login_required
+@page_permission_required('finance_income')
 def finance_add_income_view(request):
     org = request.user.profile.organization
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('finance_income'):
+            messages.error(request, 'You do not have permission to add income records.')
+            return redirect('finance_income')
         try:
             date_str = request.POST.get('date')
             client_name = request.POST.get('client_name')
             project_name = request.POST.get('project_name')
+            lead_id = request.POST.get('lead_id')
+            project_id = request.POST.get('project_id')
             amount_str = request.POST.get('amount')
             payment_method_id = request.POST.get('payment_method')
             
             income = Income(organization=org)
             if date_str:
                 income.date = datetime.strptime(date_str, '%Y-%m-%d').date()
-            if client_name and client_name != "No Client / General":
-                income.client_name = client_name
-                lead_obj = Lead.objects.filter(
-                    organization=org
-                ).filter(
-                    Q(company__iexact=client_name) | Q(name__iexact=client_name)
-                ).first()
+            if lead_id:
+                lead_obj = Lead.objects.filter(id=lead_id, organization=org).first()
                 if lead_obj:
                     income.lead = lead_obj
+                    if not client_name:
+                        income.client_name = lead_obj.company or lead_obj.name
+            if client_name and client_name != "No Client / General":
+                income.client_name = client_name
+                if not income.lead:
+                    lead_obj = Lead.objects.filter(
+                        organization=org
+                    ).filter(
+                        Q(company__iexact=client_name) | Q(name__iexact=client_name)
+                    ).first()
+                    if lead_obj:
+                        income.lead = lead_obj
+            if project_id:
+                from activities.models import Task
+                proj_obj = Task.objects.filter(id=project_id).filter(Q(organization=org) | Q(lead__organization=org)).first()
+                if proj_obj:
+                    income.project = proj_obj
+                    if not project_name:
+                        income.project_name = proj_obj.title
             if project_name:
                 income.project_name = project_name
             if amount_str:
@@ -584,6 +609,7 @@ def finance_edit_income(request, income_id):
 
 
 @login_required
+@page_permission_required('finance_expenses')
 def finance_expenses_view(request):
     if request.method == 'POST' and request.FILES.get('csv_file'):
         csv_file = request.FILES['csv_file']
@@ -740,14 +766,20 @@ def export_expenses_csv(request):
     return response
 
 @login_required
+@page_permission_required('finance_expenses')
 def finance_add_expense_view(request):
     org = request.user.profile.organization
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('finance_expenses'):
+            messages.error(request, 'You do not have permission to add expense records.')
+            return redirect('finance_expenses')
         try:
             date_str = request.POST.get('date')
             category_id = request.POST.get('category')
             description = request.POST.get('description')
             cost_center = request.POST.get('cost_center')
+            lead_id = request.POST.get('lead_id')
+            project_id = request.POST.get('project_id')
             payment_method_id = request.POST.get('payment_method')
             amount_str = request.POST.get('amount')
             
@@ -762,15 +794,27 @@ def finance_add_expense_view(request):
                     pass
             if description:
                 expense.description = description
-            if cost_center:
-                expense.cost_center = cost_center
-                lead_obj = Lead.objects.filter(
-                    organization=org
-                ).filter(
-                    Q(company__iexact=cost_center) | Q(name__iexact=cost_center)
-                ).first()
+            if lead_id:
+                lead_obj = Lead.objects.filter(id=lead_id, organization=org).first()
                 if lead_obj:
                     expense.lead = lead_obj
+            if project_id:
+                from activities.models import Task
+                proj_obj = Task.objects.filter(id=project_id).filter(Q(organization=org) | Q(lead__organization=org)).first()
+                if proj_obj:
+                    expense.project = proj_obj
+                    if not cost_center:
+                        expense.cost_center = proj_obj.title
+            if cost_center:
+                expense.cost_center = cost_center
+                if not expense.lead:
+                    lead_obj = Lead.objects.filter(
+                        organization=org
+                    ).filter(
+                        Q(company__iexact=cost_center) | Q(name__iexact=cost_center)
+                    ).first()
+                    if lead_obj:
+                        expense.lead = lead_obj
             if payment_method_id:
                 try:
                     pm = FinancePaymentMethod.objects.get(id=payment_method_id, organization=org)
@@ -852,6 +896,7 @@ import json
 import calendar
 
 @login_required
+@page_permission_required('finance_reports')
 def finance_reports_view(request):
     org = getattr(getattr(request.user, 'profile', None), 'organization', None)
     if not org:

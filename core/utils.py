@@ -11,9 +11,11 @@ def get_or_create_dynamic_statuses(org, category_str, model_class):
             {'name': 'Suspended', 'color': '#ef4444'}
         ],
         'projects': [
+            {'name': 'Not Started', 'color': '#94a3b8'},
             {'name': 'Planning', 'color': '#3b82f6'},
             {'name': 'In Progress', 'color': '#f59e0b'},
             {'name': 'On Hold', 'color': '#64748b'},
+            {'name': 'Under Review', 'color': '#8b5cf6'},
             {'name': 'Completed', 'color': '#10b981'},
             {'name': 'Cancelled', 'color': '#ef4444'}
         ],
@@ -46,7 +48,8 @@ def get_or_create_dynamic_statuses(org, category_str, model_class):
             {'name': 'Paid', 'color': '#10b981'},
             {'name': 'Partial', 'color': '#3b82f6'},
             {'name': 'Overdue', 'color': '#ef4444'},
-            {'name': 'Draft', 'color': '#64748b'}
+            {'name': 'Draft', 'color': '#64748b'},
+            {'name': 'Cancelled', 'color': '#94a3b8'}
         ]
     }
     if not qs.exists():
@@ -59,4 +62,35 @@ def get_or_create_dynamic_statuses(org, category_str, model_class):
             model_class.objects.create(organization=org, name='Draft', color='#64748b', position=4)
             qs = model_class.objects.filter(organization=org)
     return qs
+
+
+def log_audit_event(request, action, module, obj=None, details='', organization=None):
+    """Safely record an audit log entry for critical ERP actions."""
+    try:
+        from core.models import AuditLog
+        user = getattr(request, 'user', None) if request else None
+        if user and not getattr(user, 'is_authenticated', False):
+            user = None
+        if not organization and user and hasattr(user, 'profile'):
+            organization = user.profile.organization
+        if not organization:
+            return None
+        ip = None
+        if request:
+            xff = request.META.get('HTTP_X_FORWARDED_FOR')
+            ip = xff.split(',')[0].strip() if xff else request.META.get('REMOTE_ADDR')
+        return AuditLog.objects.create(
+            organization=organization,
+            user=user,
+            action=action,
+            module=module,
+            object_type=obj.__class__.__name__ if obj is not None else None,
+            object_id=str(obj.pk) if obj is not None and getattr(obj, 'pk', None) else None,
+            object_repr=str(obj)[:255] if obj is not None else None,
+            details=details,
+            ip_address=ip,
+        )
+    except Exception:
+        return None
+
 

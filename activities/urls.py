@@ -12,6 +12,7 @@ urlpatterns = [
     path('task/<int:task_id>/toggle-star/', views.toggle_task_star, name='toggle_task_star'),
     path('task/<int:task_id>/todo/add/', views.add_task_todo, name='add_task_todo'),
     path('task/todo/<int:todo_id>/toggle/', views.toggle_task_todo, name='toggle_task_todo'),
+    path('task/todo/<int:todo_id>/review/', views.review_task_todo, name='review_task_todo'),
     path('task/todo/<int:todo_id>/edit/', views.edit_task_todo, name='edit_task_todo'),
     path('task/todo/<int:todo_id>/delete/', views.delete_task_todo, name='delete_task_todo'),
     path('task/<int:task_id>/comments/', views.get_task_comments, name='get_task_comments'),

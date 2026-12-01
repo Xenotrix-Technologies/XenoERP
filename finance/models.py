@@ -66,6 +66,7 @@ class IncomeManager(models.Manager):
 class Income(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='incomes')
     lead = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='incomes')
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='incomes')
     invoice = models.ForeignKey('finance.Invoice', on_delete=models.SET_NULL, null=True, blank=True, related_name='incomes')
     date = models.DateField()
     client_name = models.CharField(max_length=255)
@@ -105,6 +106,7 @@ class ExpenseManager(models.Manager):
 class Expense(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='expenses')
     lead = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
     date = models.DateField()
     category = models.ForeignKey(FinanceExpenseCategory, on_delete=models.SET_NULL, null=True, blank=True)
     description = models.TextField(blank=True, null=True)
@@ -326,6 +328,7 @@ class Quotation(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='quotations')
     quotation_number = models.CharField(max_length=50, unique=True)
     lead = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='quotations')
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='quotations')
     
     project_title = models.CharField(max_length=255, default='Project Proposal', blank=True)
     client_name = models.CharField(max_length=255)
@@ -597,6 +600,7 @@ class InvoiceStatus(models.Model, StatusStyleMixin):
 class Invoice(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='invoices')
     lead = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
     quotation = models.ForeignKey('finance.Quotation', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
     customer_name = models.CharField(max_length=255)
     company_name = models.CharField(max_length=255, blank=True, null=True)
@@ -657,3 +661,23 @@ class InvoiceItem(models.Model):
 
     def __str__(self):
         return f"{self.invoice.invoice_number} - {self.product_name}"
+
+
+class InvoicePayment(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='invoice_payments')
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='payments')
+    income = models.OneToOneField(Income, on_delete=models.SET_NULL, null=True, blank=True, related_name='invoice_payment')
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    payment_date = models.DateField(default=timezone.now)
+    payment_method = models.CharField(max_length=100, blank=True, null=True)
+    reference_number = models.CharField(max_length=100, blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    recorded_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='recorded_payments')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'invoice_payments'
+        ordering = ['-payment_date', '-created_at']
+
+    def __str__(self):
+        return f"{self.invoice.invoice_number} - {self.amount} on {self.payment_date}"

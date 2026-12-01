@@ -194,8 +194,11 @@ def clients_view(request):
     return render(request, 'clients.html', context)
 
 @login_required
+@page_permission_required('clients')
 def quick_create_client_ajax(request):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('clients'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
         name = request.POST.get('name', '').strip()
         company = request.POST.get('company', '').strip() or name
@@ -242,10 +245,13 @@ def quick_create_client_ajax(request):
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 @login_required
+@page_permission_required('clients')
 def edit_client_ajax(request, client_id):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('clients'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
-        lead = get_object_or_404(Lead, id=client_id, organization=org, is_client=True)
+        lead = get_object_or_404(Lead, id=client_id, organization=org)
 
         name = request.POST.get('name', '').strip()
         company = request.POST.get('company', '').strip()
@@ -257,19 +263,35 @@ def edit_client_ajax(request, client_id):
 
         if name:
             lead.name = name
+        old_company = lead.company
         if company:
             lead.company = company
-        if email:
-            lead.email = email
-        if phone:
+        if 'email' in request.POST:
+            lead.email = email or None
+        if 'phone' in request.POST:
             lead.phone_number = phone
+        if 'location' in request.POST:
+            lead.location = request.POST.get('location', '').strip() or None
+        if 'address' in request.POST:
+            lead.address = request.POST.get('address', '').strip() or None
+        if 'gstin' in request.POST:
+            lead.gstin = request.POST.get('gstin', '').strip() or None
+        if 'industry' in request.POST:
+            lead.industry = request.POST.get('industry', '').strip() or None
+        if 'website' in request.POST:
+            lead.website = request.POST.get('website', '').strip() or None
+        if 'client_category' in request.POST:
+            lead.client_category = request.POST.get('client_category', '').strip() or None
+        if 'account_manager_id' in request.POST:
+            am_id = request.POST.get('account_manager_id', '').strip()
+            lead.account_manager = UserProfile.objects.filter(id=am_id, organization=org).first() if am_id else None
         if status:
             lead.status = status
             if status.lower() in ['active', 'contracted']:
                 lead.stage = 'Won'
         if tier in ['Enterprise', 'Growth', 'Pro', 'Starter']:
             lead.lifecycle_stage = tier
-        if notes is not None:
+        if 'notes' in request.POST:
             lead.notes = notes
 
         retainer_val = request.POST.get('monthly_retainer')
@@ -290,18 +312,24 @@ def edit_client_ajax(request, client_id):
 
         lead.save()
 
-        selected_services = request.POST.getlist('services[]') or request.POST.getlist('services')
-        lead.services.clear()
-        if selected_services:
-            for s_name in selected_services:
-                s_name = s_name.strip()
-                if s_name:
-                    service_obj, _ = Service.objects.get_or_create(organization=org, name=s_name)
-                    lead.services.add(service_obj)
+        if company and old_company and company != old_company:
+            Lead.objects.filter(organization=org, company=old_company).update(company=company)
 
+        selected_services = request.POST.getlist('services[]') or request.POST.getlist('services')
+        if 'services[]' in request.POST or 'services' in request.POST:
+            lead.services.clear()
+            if selected_services:
+                for s_name in selected_services:
+                    s_name = s_name.strip()
+                    if s_name:
+                        service_obj, _ = Service.objects.get_or_create(organization=org, name=s_name)
+                        lead.services.add(service_obj)
+
+        from urllib.parse import quote
         return JsonResponse({
             'success': True,
-            'message': f"Client '{lead.company}' updated successfully."
+            'message': f"Client '{lead.company}' updated successfully.",
+            'redirect_url': f"/clients/profile/{quote(lead.company)}/" if lead.company else "/clients/"
         })
 
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
@@ -376,25 +404,67 @@ def client_profile_view(request, company_name):
     total_paid = max((lead.paid_amount or 0) for lead in leads) if leads.exists() else 0
 
     agreements = Agreement.objects.filter(
-        Q(organization=org) & (Q(company_name=company_name) | Q(client_name=company_name))
-    ).order_by('-created_at')
+        Q(organization=org) & (Q(lead__in=leads) | Q(company_name=company_name) | Q(client_name=company_name))
+    ).distinct().order_by('-created_at')
+
+    from finance.models import Quotation, Invoice, Income, Expense, InvoicePayment
+    from content_tracker.models import ContentItem
+    from support.models import Ticket
+    from leads.models import ClientContact
+
+    contacts = ClientContact.objects.filter(organization=org, client__in=leads)
+    projects = Task.objects.filter(organization=org, lead__in=leads).select_related('status', 'project_manager').order_by('-created_at')
+    quotations = Quotation.objects.filter(organization=org, lead__in=leads).order_by('-created_at')
+    invoices = Invoice.objects.filter(organization=org, lead__in=leads).order_by('-invoice_date')
+    incomes = Income.objects.filter(organization=org, lead__in=leads, is_deleted=False).order_by('-date')
+    expenses = Expense.objects.filter(organization=org, lead__in=leads, is_deleted=False).order_by('-date')
+    payments = InvoicePayment.objects.filter(organization=org, invoice__in=invoices).order_by('-payment_date')
+    content_items = ContentItem.objects.filter(organization=org, client__in=leads).order_by('-created_at')
+    tickets = Ticket.objects.filter(organization=org).filter(Q(client__in=leads) | Q(project__in=projects)).distinct().order_by('-created_at')
+
+    active_invoices = invoices.exclude(status__iexact='Cancelled')
+    total_invoiced = sum(float(i.grand_total or 0) for i in active_invoices)
+    total_received = sum(float(i.amount_paid or 0) for i in active_invoices)
+    outstanding_balance = sum(float(i.balance_due or 0) for i in active_invoices)
 
     activities = Activity.objects.filter(lead__in=leads).order_by('-timestamp')
+    primary_lead = leads.filter(is_client=True).first() or leads.first()
+    client_statuses = ClientStatus.objects.filter(organization=org).order_by('position', 'id')
+    account_managers = UserProfile.objects.filter(organization=org).select_related('user')
 
     context = {
         'company_name': company_name,
         'leads': leads,
+        'contacts': contacts,
+        'projects': projects,
+        'quotations': quotations,
+        'invoices': invoices,
+        'incomes': incomes,
+        'expenses': expenses,
+        'payments': payments,
+        'content_items': content_items,
+        'tickets': tickets,
+        'total_invoiced': total_invoiced,
+        'total_received': total_received,
+        'outstanding_balance': outstanding_balance,
         'total_value': total_value,
         'total_paid': total_paid,
         'agreements': agreements,
         'activities': activities,
-        'primary_lead': leads.first(), 
+        'primary_lead': primary_lead,
+        'client_statuses': client_statuses,
+        'account_managers': account_managers,
+        'can_edit_client': request.user.is_superuser or request.user.profile.check_edit_permission('clients'),
+        'can_delete_client': request.user.is_superuser or request.user.profile.check_delete_permission('clients'),
     }
     return render(request, 'client_profile.html', context)
 
 @login_required
+@page_permission_required('clients')
 def edit_client_company(request):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('clients'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
         old_name = request.POST.get('old_company_name', '').strip()
         new_name = request.POST.get('new_company_name', '').strip()
@@ -408,8 +478,11 @@ def edit_client_company(request):
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 @login_required
+@page_permission_required('clients')
 def delete_client_company(request):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_delete_permission('clients'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
         company_name = request.POST.get('company_name', '').strip()
 
@@ -422,6 +495,7 @@ def delete_client_company(request):
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 @login_required
+@page_permission_required('clients')
 def client_contact_detail_view(request, lead_id):
     org = request.user.profile.organization
     try:
@@ -435,10 +509,34 @@ def client_contact_detail_view(request, lead_id):
     statuses = ClientStatus.objects.filter(organization=org)
     services = Service.objects.filter(organization=org)
 
+    from finance.models import Quotation, Invoice, Income, Expense, InvoicePayment
+    from content_tracker.models import ContentItem
+    from support.models import Ticket
+    from leads.models import ClientContact
+
+    contacts = ClientContact.objects.filter(organization=org, client=lead)
+    quotations = Quotation.objects.filter(organization=org, lead=lead).order_by('-created_at')
+    agreements = Agreement.objects.filter(organization=org, lead=lead).order_by('-created_at')
+    invoices = Invoice.objects.filter(organization=org, lead=lead).order_by('-invoice_date')
+    incomes = Income.objects.filter(organization=org, lead=lead, is_deleted=False).order_by('-date')
+    expenses = Expense.objects.filter(organization=org, lead=lead, is_deleted=False).order_by('-date')
+    payments = InvoicePayment.objects.filter(organization=org, invoice__in=invoices).order_by('-payment_date')
+    content_items = ContentItem.objects.filter(organization=org, client=lead).order_by('-created_at')
+    tickets = Ticket.objects.filter(organization=org).filter(Q(client=lead) | Q(project__in=tasks)).distinct().order_by('-created_at')
+
     context = {
         'lead': lead,
         'activities': activities,
         'tasks': tasks,
+        'contacts': contacts,
+        'quotations': quotations,
+        'agreements': agreements,
+        'invoices': invoices,
+        'incomes': incomes,
+        'expenses': expenses,
+        'payments': payments,
+        'content_items': content_items,
+        'tickets': tickets,
         'owners': owners,
         'statuses': statuses,
         'services': services,

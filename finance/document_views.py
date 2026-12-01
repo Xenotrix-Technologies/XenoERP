@@ -398,6 +398,11 @@ def quotation_create(request):
             if data.get('lead_id'):
                 lead_fk = Lead.objects.filter(organization=org, id=data.get('lead_id')).first()
 
+            project_fk = None
+            if data.get('project_id'):
+                from activities.models import Task
+                project_fk = Task.objects.filter(id=data.get('project_id')).filter(Q(organization=org) | Q(lead__organization=org)).first()
+
             valid_until_str = data.get('valid_until')
             if valid_until_str:
                 valid_until_dt = datetime.strptime(valid_until_str, '%Y-%m-%d').date()
@@ -408,6 +413,7 @@ def quotation_create(request):
                 organization=org,
                 quotation_number=q_num,
                 lead=lead_fk,
+                project=project_fk,
                 project_title=data.get('project_title', 'Project Proposal'),
                 client_name=data.get('client_name', 'Unnamed Client'),
                 company_name=data.get('company_name', ''),
@@ -980,6 +986,7 @@ def quotation_convert_to_agreement(request, quotation_id):
         agreement_number=agr_num,
         quotation=quotation,
         lead=quotation.lead,
+        project=quotation.project,
         date=timezone.now().date(),
         start_date=timezone.now().date(),
         end_date=timezone.now().date() + timedelta(days=365),
@@ -1297,13 +1304,122 @@ def document_template_delete(request, template_id):
 @page_permission_required('leads')
 def convert_lead_to_client(request, lead_id):
     profile = get_user_profile(request.user)
+    if not request.user.is_superuser and not (profile.check_edit_permission('leads') or profile.check_edit_permission('clients')):
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'success': False, 'error': 'You do not have permission to convert leads.'}, status=403)
+        messages.error(request, 'You do not have permission to convert leads.')
+        return redirect('contact_detail', lead_id=lead_id)
+
     org = profile.organization
     lead = get_object_or_404(Lead, organization=org, id=lead_id)
 
+    if lead.is_client:
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'success': True, 'already_converted': True, 'client_id': lead.id, 'message': 'Lead is already a client.'})
+        return redirect('client_contact_detail', lead_id=lead.id)
+
+    force_override = (request.POST.get('force_override') == 'true' or request.GET.get('force_override') == 'true')
+    is_qualified = (lead.qualification_status == 'Qualified' or (lead.status or '').strip().lower() == 'qualified')
+    if not is_qualified and not force_override:
+        err_msg = 'Lead must be qualified before conversion to a client.'
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'success': False, 'requires_qualification': True, 'error': err_msg}, status=400)
+        messages.error(request, err_msg)
+        return redirect('contact_detail', lead_id=lead.id)
+
+    # Duplicate client detection by email or company name
+    confirm_duplicate = (request.POST.get('confirm_duplicate') == 'true')
+    associate_existing_id = request.POST.get('associate_existing_id')
+    if associate_existing_id:
+        existing_client = get_object_or_404(Lead, organization=org, id=associate_existing_id, is_client=True)
+        from leads.models import ClientContact
+        from activities.models import Activity, Task
+        ClientContact.objects.get_or_create(
+            organization=org,
+            client=existing_client,
+            name=lead.name,
+            defaults={'email': lead.email, 'phone': lead.phone_number, 'is_primary': False, 'notes': f'Merged from lead #{lead.id}'}
+        )
+        lead.activities.update(lead=existing_client)
+        Task.objects.filter(lead=lead).update(lead=existing_client)
+        Quotation.objects.filter(lead=lead).update(lead=existing_client)
+        Invoice.objects.filter(lead=lead).update(lead=existing_client)
+        Agreement.objects.filter(lead=lead).update(lead=existing_client)
+        lead.converted_at = timezone.now()
+        lead.converted_by = profile
+        lead.stage = 'Won'
+        lead.status = 'Converted'
+        lead.save()
+        Activity.objects.create(
+            lead=existing_client,
+            user=profile,
+            type='Conversion',
+            description=f"Associated lead '{lead.name}' (#{lead.id}) with existing client '{existing_client.company or existing_client.name}'."
+        )
+        from core.utils import log_audit_event
+        log_audit_event(request, 'ASSOCIATE_LEAD_TO_CLIENT', 'leads', existing_client, f"Lead #{lead.id} associated to Client #{existing_client.id}")
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'success': True, 'client_id': existing_client.id, 'message': 'Lead associated with existing client.'})
+        return redirect('client_contact_detail', lead_id=existing_client.id)
+
+    if not confirm_duplicate:
+        dup_q = Q(id=0)
+        if lead.email:
+            dup_q |= Q(email__iexact=lead.email.strip())
+        if lead.company:
+            dup_q |= Q(company__iexact=lead.company.strip())
+        existing_dup = Lead.objects.filter(organization=org, is_client=True).filter(dup_q).exclude(id=lead.id).first()
+        if existing_dup:
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return JsonResponse({
+                    'success': False,
+                    'duplicate_found': True,
+                    'error': f"A client record already exists for '{existing_dup.company or existing_dup.name}' ({existing_dup.email or 'no email'}).",
+                    'existing_client': {
+                        'id': existing_dup.id,
+                        'name': existing_dup.name,
+                        'company': existing_dup.company,
+                        'email': existing_dup.email or '',
+                    }
+                }, status=409)
+
+    from projects.models import ClientStatus
+    from leads.models import ClientContact
+    from activities.models import Activity
+    first_client_status = ClientStatus.objects.filter(organization=org).order_by('position', 'id').first()
+
     lead.is_client = True
-    lead.status = 'Qualified'
+    lead.qualification_status = 'Qualified'
+    if not lead.qualified_at:
+        lead.qualified_at = timezone.now()
+        lead.qualified_by = profile
+    lead.converted_at = timezone.now()
+    lead.converted_by = profile
+    lead.account_manager = lead.account_manager or lead.owner or profile
+    lead.status = first_client_status.name if first_client_status else 'Active'
     lead.stage = 'Won'
     lead.save()
+
+    ClientContact.objects.get_or_create(
+        organization=org,
+        client=lead,
+        name=lead.name,
+        defaults={
+            'email': lead.email,
+            'phone': lead.phone_number,
+            'is_primary': True,
+            'role_title': 'Primary Contact',
+        }
+    )
+
+    Activity.objects.create(
+        lead=lead,
+        user=profile,
+        type='Conversion',
+        description=f"Lead '{lead.name}' ({lead.company}) converted to Client by {profile.user.get_full_name() or profile.user.username}."
+    )
+    from core.utils import log_audit_event
+    log_audit_event(request, 'CONVERT_LEAD_TO_CLIENT', 'leads', lead, f"Converted lead '{lead.name}' ({lead.company}) to Client.")
 
     SystemNotification.objects.create(
         user=profile.user,
@@ -1312,6 +1428,11 @@ def convert_lead_to_client(request, lead_id):
     )
 
     if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-        return JsonResponse({'success': True, 'message': 'Lead converted to Client successfully.'})
+        return JsonResponse({
+            'success': True,
+            'client_id': lead.id,
+            'redirect_url': f"/clients/contact/{lead.id}/",
+            'message': 'Lead converted to Client successfully.'
+        })
 
     return redirect('client_contact_detail', lead_id=lead.id)

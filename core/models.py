@@ -261,19 +261,35 @@ class UserProfile(models.Model):
                     pass
 
         # 4. Defaults fallback logic (only if no explicit permissions configured)
-        if 'admin' in role_lower:
+        if 'super admin' in role_lower or 'admin' in role_lower:
             return True
+        elif 'project manager' in role_lower:
+            return page_name in [
+                'dashboard', 'clients', 'projects', 'projects_status', 'project_status_settings',
+                'calendar', 'support', 'agreements', 'quotations', 'content_tracker', 'cms'
+            ]
         elif 'manager' in role_lower:
             return page_name not in ['role_permissions', 'notification_settings']
-        else:
+        elif 'finance' in role_lower:
             return page_name in [
-                'dashboard', 'leads', 'calendar', 'clients', 'support', 'projects',
-                'hr', 'finance', 'agreements', 'quotations', 'campaigns', 'cms', 'staff', 'services',
-                'lead_statuses', 'leads_settings', 'clients_status', 'projects_status',
-                'campaigns_status', 'calendar_status', 'support_status', 'finance_status',
-                'content_tracker', 'editor_dashboard', 'content_settings',
-                'cms_settings', 'post_management'
+                'dashboard', 'finance', 'finance_dashboard', 'finance_invoices', 'finance_income',
+                'finance_expenses', 'finance_reports', 'partner_payouts', 'finance_settings',
+                'finance_status', 'finance_status_settings', 'clients', 'quotations', 'agreements'
             ]
+        elif 'sales' in role_lower:
+            return page_name in [
+                'dashboard', 'leads', 'lead_statuses', 'leads_settings', 'pipeline',
+                'clients', 'quotations', 'agreements', 'calendar', 'services'
+            ]
+        elif 'developer' in role_lower:
+            return page_name in ['dashboard', 'projects', 'calendar', 'support']
+        elif 'content' in role_lower or 'editor' in role_lower:
+            return page_name in [
+                'dashboard', 'cms', 'content_tracker', 'editor_dashboard', 'post_management',
+                'campaigns', 'campaign', 'calendar'
+            ]
+        else:
+            return page_name in ['dashboard', 'calendar', 'projects', 'support']
 
     def check_edit_permission(self, page_name):
         try:
@@ -616,3 +632,26 @@ class SystemNotification(models.Model):
 
     def __str__(self):
         return f"{self.type} - {self.user.username}"
+
+
+class AuditLog(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='audit_logs')
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='audit_logs')
+    action = models.CharField(max_length=100)
+    module = models.CharField(max_length=100)
+    object_type = models.CharField(max_length=100, blank=True, null=True)
+    object_id = models.CharField(max_length=64, blank=True, null=True)
+    object_repr = models.CharField(max_length=255, blank=True, null=True)
+    details = models.TextField(blank=True, null=True)
+    ip_address = models.CharField(max_length=50, blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'audit_logs'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['organization', 'module', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"[{self.module}] {self.action} - {self.object_repr or ''}"

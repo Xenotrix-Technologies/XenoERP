@@ -175,7 +175,8 @@ def add_content_item(request):
     editors = org.members.filter(role__iexact='Editor').select_related('user')
 
     if request.method == 'POST':
-        client_id = request.POST.get('client_id')
+        client_id = request.POST.get('client_id') or request.POST.get('lead_id')
+        project_id = request.POST.get('project_id')
         editor_id = request.POST.get('editor_id')
         video_title = request.POST.get('video_title', '').strip()
         date_received = request.POST.get('date_received') or None
@@ -203,14 +204,20 @@ def add_content_item(request):
 
         try:
             client_obj = Lead.objects.get(id=client_id, organization=org)
+            project_obj = None
+            if project_id:
+                from activities.models import Task
+                project_obj = Task.objects.filter(id=project_id).filter(Q(organization=org) | Q(lead__organization=org)).first()
             editor_obj = None
             if editor_id:
                 editor_obj = UserProfile.objects.get(id=editor_id, organization=org)
 
             ContentItem.objects.create(
-                organization=org, client=client_obj, video_title=video_title,
+                organization=org, client=client_obj, project=project_obj, video_title=video_title,
                 editor=editor_obj, date_received=date_received, due_date=due_date,
                 status=status, priority=priority, notes=notes,
+                approved_by=request.user.profile if status == 'Approved' else None,
+                approved_at=timezone.now() if status == 'Approved' else None,
             )
             SystemNotification.objects.create(user=request.user, message=f"Content item '{video_title}' created successfully.", type='success')
             if is_ajax:
@@ -256,7 +263,8 @@ def edit_content_item(request, item_id):
         return redirect('content_tracker')
 
     if request.method == 'POST':
-        client_id = request.POST.get('client_id')
+        client_id = request.POST.get('client_id') or request.POST.get('lead_id')
+        project_id = request.POST.get('project_id')
         editor_id = request.POST.get('editor_id')
         video_title = request.POST.get('video_title', '').strip()
         date_received = request.POST.get('date_received') or None
@@ -283,6 +291,12 @@ def edit_content_item(request, item_id):
 
         try:
             client_obj = Lead.objects.get(id=client_id, organization=org)
+            project_id = request.POST.get('project_id')
+            if project_id:
+                from activities.models import Task
+                item.project = Task.objects.filter(id=project_id).filter(Q(organization=org) | Q(lead__organization=org)).first()
+            elif 'project_id' in request.POST:
+                item.project = None
             editor_obj = None
             if editor_id:
                 editor_obj = UserProfile.objects.get(id=editor_id, organization=org)
@@ -293,6 +307,9 @@ def edit_content_item(request, item_id):
             item.date_received = date_received
             item.due_date = due_date
             item.status = status
+            if status == 'Approved' and not item.approved_at:
+                item.approved_by = request.user.profile
+                item.approved_at = timezone.now()
             item.priority = priority
             item.notes = notes
             item.save()
@@ -385,6 +402,8 @@ def mark_content_complete(request, item_id):
 
 @login_required
 @page_permission_required('content_tracker')
+@login_required
+@page_permission_required('content_tracker')
 def update_content_item_status(request, item_id):
     """Inline update status of a content item via AJAX (accessible to Editors and Content Managers)."""
     if request.method == 'POST':
@@ -402,7 +421,12 @@ def update_content_item_status(request, item_id):
                 return JsonResponse({'success': False, 'error': 'Status cannot be empty.'})
 
             item.status = status_val
+            if status_val == 'Approved':
+                item.approved_by = request.user.profile
+                item.approved_at = timezone.now()
             item.save()
+            from core.utils import log_audit_event
+            log_audit_event(request, f'CMS_STATUS_{status_val.upper()}', 'content_tracker', item, f"Updated status to {status_val}")
             return JsonResponse({'success': True, 'message': f"Status updated to '{status_val}'.", 'status': item.status})
         except ContentItem.DoesNotExist:
             return JsonResponse({'success': False, 'error': 'Content item not found.'}, status=404)

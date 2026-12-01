@@ -41,6 +41,7 @@ urlpatterns = [
     path('finance/invoices/<int:invoice_id>/edit/', invoice_views.invoice_edit, name='invoice_edit'),
     path('finance/invoices/<int:invoice_id>/delete/', invoice_views.invoice_delete, name='invoice_delete'),
     path('finance/invoices/<int:invoice_id>/update-status/', invoice_views.invoice_update_status, name='invoice_update_status'),
+    path('finance/invoices/<int:invoice_id>/record-payment/', invoice_views.invoice_record_payment, name='invoice_record_payment'),
 
     # Quotations & Documents
     path('quotations/', document_views.quotation_list, name='quotations'),

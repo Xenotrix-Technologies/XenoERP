@@ -911,3 +911,102 @@ def csrf_failure(request, reason=""):
         'origin': origin,
     }, status=403)
 
+
+@login_required
+def universal_selector_search_api(request):
+    """
+    Universal Lead, Client & Project Selector search API.
+    Supports filtering by record_type (all, client, lead, project), query (q), and client_id.
+    """
+    from leads.models import Lead
+    from activities.models import Task
+    from django.db.models import Q
+
+    profile = getattr(request.user, 'profile', None)
+    if not profile or not profile.organization:
+        return JsonResponse({'success': False, 'error': 'Organization not found.'}, status=403)
+
+    org = profile.organization
+    q = request.GET.get('q', '').strip()
+    record_type = request.GET.get('type', 'all').strip().lower()
+    client_id = request.GET.get('client_id', '').strip()
+
+    results = []
+
+    if record_type in ('all', 'client', 'lead', 'client_lead'):
+        leads_qs = Lead.objects.filter(organization=org)
+        if record_type == 'client':
+            leads_qs = leads_qs.filter(is_client=True)
+        elif record_type == 'lead':
+            leads_qs = leads_qs.filter(is_client=False)
+
+        if q:
+            leads_qs = leads_qs.filter(
+                Q(name__icontains=q) |
+                Q(company__icontains=q) |
+                Q(email__icontains=q) |
+                Q(phone_number__icontains=q)
+            )
+        leads_qs = leads_qs.order_by('-is_client', '-updated_at')[:20]
+
+        for item in leads_qs:
+            item_projects = [
+                {
+                    'id': p.id,
+                    'title': p.title,
+                    'status': p.status.name if p.status else ('Completed' if p.completed else 'In Progress'),
+                }
+                for p in Task.objects.filter(lead=item).select_related('status').order_by('-created_at')[:15]
+            ]
+            rec_kind = 'client' if item.is_client else 'lead'
+            results.append({
+                'id': item.id,
+                'record_type': rec_kind,
+                'title': item.company or item.name,
+                'subtitle': f"{item.name} • {item.email or item.phone_number or ''}".strip(' •'),
+                'name': item.name,
+                'company': item.company or item.name,
+                'email': item.email or '',
+                'phone': item.phone_number or '',
+                'address': item.address or item.location or '',
+                'gstin': item.gstin or '',
+                'status': item.status or 'New',
+                'qualification_status': item.qualification_status,
+                'relationship_label': f"{'Client' if item.is_client else 'Lead'} • {len(item_projects)} project(s)",
+                'url': f"/clients/contact/{item.id}/" if item.is_client else f"/leads/{item.id}/",
+                'projects': item_projects,
+            })
+
+    if record_type in ('all', 'project'):
+        proj_qs = Task.objects.filter(Q(organization=org) | Q(lead__organization=org)).select_related('lead', 'status')
+        if client_id and client_id.isdigit():
+            proj_qs = proj_qs.filter(lead_id=int(client_id))
+        if q:
+            proj_qs = proj_qs.filter(
+                Q(title__icontains=q) |
+                Q(lead__name__icontains=q) |
+                Q(lead__company__icontains=q)
+            )
+        proj_qs = proj_qs.order_by('-created_at')[:20]
+        for p in proj_qs:
+            client_label = (p.lead.company or p.lead.name) if p.lead else 'In-house Project'
+            results.append({
+                'id': p.id,
+                'record_type': 'project',
+                'title': p.title,
+                'subtitle': f"Client: {client_label}",
+                'client_id': p.lead_id,
+                'client_name': client_label,
+                'status': p.status.name if p.status else ('Completed' if p.completed else 'In Progress'),
+                'relationship_label': f"Project → {client_label}",
+                'url': f"/projects/?q={p.title}",
+            })
+
+    return JsonResponse({
+        'success': True,
+        'results': results,
+        'can_create_lead': request.user.is_superuser or profile.check_edit_permission('leads'),
+        'can_create_client': request.user.is_superuser or profile.check_edit_permission('clients'),
+    })
+
+

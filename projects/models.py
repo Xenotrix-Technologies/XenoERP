@@ -52,6 +52,7 @@ class Agreement(models.Model):
     agreement_number = models.CharField(max_length=50, unique=True)
     quotation = models.ForeignKey('finance.Quotation', on_delete=models.SET_NULL, null=True, blank=True, related_name='agreements')
     lead = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='agreements')
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='agreements')
     
     date = models.DateField(default=timezone.now)
     start_date = models.DateField()
