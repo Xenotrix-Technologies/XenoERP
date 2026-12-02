@@ -68,7 +68,14 @@ def leads_view(request):
                 SystemNotification.objects.create(user=request.user, message=f"Successfully updated {count} leads to Qualified.", type='success')
         return redirect('leads')
 
-    leads_qs = Lead.objects.filter(organization=org, is_client=False).select_related('owner__user', 'organization').prefetch_related('services')
+    view_scope = request.GET.get('scope', 'active').strip()
+    if view_scope == 'converted':
+        leads_qs = Lead.objects.filter(organization=org, is_client=True)
+    elif view_scope == 'all':
+        leads_qs = Lead.objects.filter(organization=org)
+    else:
+        leads_qs = Lead.objects.filter(organization=org, is_client=False)
+    leads_qs = leads_qs.select_related('owner__user', 'assigned_to__user', 'converted_by__user', 'organization').prefetch_related('services')
 
     user_pref_key = f'leads_filter_pref_user_{request.user.id}'
     if user_pref_key in request.session:
@@ -76,17 +83,23 @@ def leads_view(request):
 
     q = request.GET.get('q', '').strip()
     status_filter = request.GET.get('status', '').strip()
+    qualification_filter = request.GET.get('qualification', '').strip()
     owner_filter = request.GET.get('owner', '').strip()
     sort_by = request.GET.get('sort', '').strip()
 
     if q:
-        leads_qs = leads_qs.filter(Q(name__icontains=q) | Q(company__icontains=q))
+        leads_qs = leads_qs.filter(
+            Q(name__icontains=q) | Q(company__icontains=q) | Q(email__icontains=q) | Q(phone_number__icontains=q)
+        )
 
     if status_filter:
         leads_qs = leads_qs.filter(status=status_filter)
 
+    if qualification_filter:
+        leads_qs = leads_qs.filter(qualification_status=qualification_filter)
+
     if owner_filter:
-        leads_qs = leads_qs.filter(owner_id=owner_filter)
+        leads_qs = leads_qs.filter(Q(owner_id=owner_filter) | Q(assigned_to_id=owner_filter))
 
     if sort_by == 'value_desc':
         leads_qs = leads_qs.order_by('-value')
@@ -108,6 +121,8 @@ def leads_view(request):
         'leads': page_obj,
         'owners': owners,
         'status_filter': status_filter,
+        'qualification_filter': qualification_filter,
+        'view_scope': view_scope,
         'owner_filter': owner_filter,
         'sort_by': sort_by,
         'q': q,
@@ -187,8 +202,11 @@ def pipeline_view(request):
     return render(request, 'pipeline.html', context)
 
 @login_required
+@page_permission_required('leads')
 def update_lead_stage(request):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('leads'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         lead_id = request.POST.get('lead_id')
         stage = request.POST.get('stage')
         org = request.user.profile.organization
@@ -199,12 +217,24 @@ def update_lead_stage(request):
 
             lead.stage = stage
             if stage == 'Won':
+                if lead.qualification_status != 'Qualified':
+                    return JsonResponse({
+                        'success': False,
+                        'error': 'Lead must be qualified before marking Won / converting to Client.'
+                    }, status=400)
                 lead.status = 'Won'
-                lead.is_client = True
+                if not lead.is_client:
+                    lead.is_client = True
+                    lead.converted_at = timezone.now()
+                    lead.converted_by = request.user.profile
             elif stage == 'Lost':
                 lead.status = 'Lost'
             elif stage == 'Qualified':
                 lead.status = 'Qualified'
+                lead.qualification_status = 'Qualified'
+                if not lead.qualified_at:
+                    lead.qualified_at = timezone.now()
+                    lead.qualified_by = request.user.profile
             elif stage == 'Proposal':
                 lead.status = 'Proposal'
             elif stage == 'Negotiation':
@@ -232,12 +262,11 @@ def update_lead_stage(request):
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 @login_required
+@page_permission_required('leads')
 def contact_detail_view(request, lead_id):
     org = request.user.profile.organization
     try:
         lead = Lead.objects.get(id=lead_id, organization=org)
-        if lead.is_client:
-            return redirect('client_contact_detail', lead_id=lead.id)
         annotate_lead_badges(lead, org)
     except Lead.DoesNotExist:
         return redirect('leads')
@@ -265,8 +294,11 @@ def contact_detail_view(request, lead_id):
     return render(request, 'contact_detail.html', context)
 
 @login_required
+@page_permission_required('leads')
 def quick_create_lead(request):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('leads'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         name = request.POST.get('name')
         email = request.POST.get('email')
         company = request.POST.get('company')
@@ -337,7 +369,13 @@ def quick_create_lead(request):
     return redirect(request.META.get('HTTP_REFERER', 'leads'))
 
 @login_required
+@page_permission_required('leads')
 def add_lead(request):
+    if not request.user.is_superuser and not request.user.profile.check_edit_permission('leads'):
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
+        messages.error(request, 'You do not have permission to create leads.')
+        return redirect('leads')
     org = request.user.profile.organization
     owners = UserProfile.objects.filter(organization=org)
     statuses = get_or_create_default_statuses(org)
@@ -384,10 +422,17 @@ def add_lead(request):
 
         location = request.POST.get('location', '')
         profile_image_url = request.POST.get('profile_image_url', '')
+        lead_source = request.POST.get('lead_source', '').strip()
+        service_requirement = request.POST.get('service_requirement', '').strip()
+        expected_timeline = request.POST.get('expected_timeline', '').strip()
+        assigned_to_id = request.POST.get('assigned_to')
+        assigned_to = None
+        if assigned_to_id:
+            assigned_to = UserProfile.objects.filter(id=assigned_to_id, organization=org).first()
 
         service = None
         service_id = request.POST.get('service')
-        if status in ['Qualified', 'Active'] and service_id:
+        if service_id:
             try:
                 from services.models import Service
                 service = Service.objects.get(id=service_id, organization=org)
@@ -401,6 +446,7 @@ def add_lead(request):
                 messages.error(request, "Name, Company, and Phone Number are required fields.")
                 return redirect('leads')
 
+            qual_status = 'Qualified' if status == 'Qualified' else 'Unqualified'
             lead = Lead.objects.create(
                 organization=org,
                 name=name,
@@ -408,9 +454,16 @@ def add_lead(request):
                 email=email if email else None,
                 phone_number=phone_number,
                 alt_phone_number=alt_phone_number,
+                lead_source=lead_source or None,
                 date_time=date_time,
                 status=status,
+                qualification_status=qual_status,
+                qualified_by=request.user.profile if qual_status == 'Qualified' else None,
+                qualified_at=timezone.now() if qual_status == 'Qualified' else None,
+                service_requirement=service_requirement or None,
+                expected_timeline=expected_timeline or None,
                 owner=owner,
+                assigned_to=assigned_to or owner,
                 last_followup_date_time=last_followup_date_time,
                 followup_wanted_date_time=followup_wanted_date_time,
                 stage=status,
@@ -454,7 +507,13 @@ def add_lead(request):
     return render(request, 'lead_form.html', context)
 
 @login_required
+@page_permission_required('leads')
 def edit_lead(request, lead_id):
+    if not request.user.is_superuser and not request.user.profile.check_edit_permission('leads'):
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
+        messages.error(request, 'You do not have permission to edit leads.')
+        return redirect('leads')
     org = request.user.profile.organization
     lead = get_object_or_404(Lead, id=lead_id, organization=org)
     owners = UserProfile.objects.filter(organization=org)
@@ -511,15 +570,20 @@ def edit_lead(request, lead_id):
             lead.location = request.POST.get('location', '') or None
             lead.profile_image_url = request.POST.get('profile_image_url', '') or None
             lead.notes = request.POST.get('notes', '')
+            if 'lead_source' in request.POST:
+                lead.lead_source = request.POST.get('lead_source', '').strip() or None
+            if 'service_requirement' in request.POST:
+                lead.service_requirement = request.POST.get('service_requirement', '').strip() or None
+            if 'expected_timeline' in request.POST:
+                lead.expected_timeline = request.POST.get('expected_timeline', '').strip() or None
+            if 'assigned_to' in request.POST:
+                assigned_id = request.POST.get('assigned_to')
+                lead.assigned_to = UserProfile.objects.filter(id=assigned_id, organization=org).first() if assigned_id else None
 
-            if lead.status == 'Qualified' and not lead.is_client:
-                lead.is_client = True
-                try:
-                    from projects.models import ClientStatus
-                    status_obj = ClientStatus.objects.filter(organization=org).first()
-                    lead.status = status_obj.name if status_obj else 'Active'
-                except Exception:
-                    pass
+            if lead.status == 'Qualified' and lead.qualification_status != 'Qualified':
+                lead.qualification_status = 'Qualified'
+                lead.qualified_by = request.user.profile
+                lead.qualified_at = timezone.now()
 
             lead.save()
 
@@ -528,14 +592,14 @@ def edit_lead(request, lead_id):
             if single_service and not service_ids:
                 service_ids = [single_service]
 
-            if lead.status in ['Qualified', 'Active'] and service_ids:
+            if service_ids:
                 try:
                     from services.models import Service
                     matched_services = Service.objects.filter(id__in=service_ids, organization=org)
                     lead.services.set(matched_services)
                 except Exception:
                     pass
-            else:
+            elif 'services' in request.POST or 'service' in request.POST:
                 lead.services.clear()
 
             try:
@@ -573,17 +637,89 @@ def edit_lead(request, lead_id):
     return render(request, 'lead_form.html', context)
 
 @login_required
+@page_permission_required('leads')
 def delete_lead(request, lead_id):
+    if not request.user.is_superuser and not request.user.profile.check_delete_permission('leads'):
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
+        messages.error(request, 'You do not have permission to delete leads.')
+        return redirect('leads')
     org = request.user.profile.organization
     lead = get_object_or_404(Lead, id=lead_id, organization=org)
 
     if request.method == 'POST':
+        from core.utils import log_audit_event
         name = lead.name
+        log_audit_event(request, 'DELETE_LEAD', 'leads', lead, f"Deleted lead {name} ({lead.company})")
         lead.delete()
         if request.headers.get('x-requested-with') == 'XMLHttpRequest':
             return JsonResponse({'success': True, 'message': f"Successfully deleted lead '{name}'."})
         SystemNotification.objects.create(user=request.user, message=f"Successfully deleted lead '{name}'.", type='success')
         return redirect('leads')
+
+
+@login_required
+@page_permission_required('leads')
+def qualify_lead(request, lead_id):
+    """Qualify or disqualify a lead with structured qualification criteria."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=405)
+    if not request.user.is_superuser and not request.user.profile.check_edit_permission('leads'):
+        return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
+
+    org = request.user.profile.organization
+    lead = get_object_or_404(Lead, id=lead_id, organization=org)
+    qual_status = request.POST.get('qualification_status', 'Qualified').strip()
+    if qual_status not in ['Unqualified', 'Pending Review', 'Qualified', 'Disqualified']:
+        return JsonResponse({'success': False, 'error': 'Invalid qualification status.'}, status=400)
+
+    lead.qualification_status = qual_status
+    lead.budget_suitable = request.POST.get('budget_suitable') in ['true', '1', 'on', 'yes']
+    lead.decision_maker_available = request.POST.get('decision_maker_available') in ['true', '1', 'on', 'yes']
+    if 'service_requirement' in request.POST:
+        lead.service_requirement = request.POST.get('service_requirement', '').strip() or None
+    if 'expected_timeline' in request.POST:
+        lead.expected_timeline = request.POST.get('expected_timeline', '').strip() or None
+    if 'qualification_notes' in request.POST:
+        lead.qualification_notes = request.POST.get('qualification_notes', '').strip() or None
+
+    if qual_status == 'Qualified':
+        lead.status = 'Qualified'
+        if lead.stage == 'New':
+            lead.stage = 'Qualified'
+        lead.qualified_by = request.user.profile
+        lead.qualified_at = timezone.now()
+    elif qual_status == 'Disqualified':
+        lead.status = 'Lost'
+        lead.stage = 'Lost'
+        lead.qualified_by = request.user.profile
+        lead.qualified_at = timezone.now()
+
+    lead.save()
+
+    try:
+        from activities.models import Activity
+        Activity.objects.create(
+            lead=lead,
+            user=request.user.profile,
+            type='Qualification',
+            description=f"Lead marked as {qual_status} by {request.user.get_full_name() or request.user.username}. {lead.qualification_notes or ''}".strip()
+        )
+    except Exception:
+        pass
+
+    from core.utils import log_audit_event
+    log_audit_event(request, f'QUALIFY_LEAD_{qual_status.upper()}', 'leads', lead, f"Qualification status set to {qual_status}")
+
+    if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+        return JsonResponse({
+            'success': True,
+            'qualification_status': lead.qualification_status,
+            'status': lead.status,
+            'message': f"Lead '{lead.name}' marked as {qual_status}."
+        })
+    SystemNotification.objects.create(user=request.user, message=f"Lead '{lead.name}' marked as {qual_status}.", type='success')
+    return redirect('contact_detail', lead_id=lead.id)
 
 @login_required
 def send_lead_email(request):

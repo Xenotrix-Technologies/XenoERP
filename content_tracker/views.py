@@ -13,12 +13,27 @@ from django.utils import timezone
 
 from core.permissions import page_permission_required
 from core.models import UserProfile, SystemNotification
+from core.utils import log_audit_event
 from leads.models import Lead
-from .models import ContentItem, ContentDropdownOption
+from .models import (
+    ContentItem, ContentDropdownOption, ContentVersion,
+    ContentAttachment, ContentComment, ContentActivityLog, CMSSettings
+)
 
 
 DEFAULT_CONTENT_OPTIONS = {
-    'status': ['Pending', 'Editing', 'Review', 'Approved', 'Published', 'Rejected', 'Scheduled'],
+    'category': ['Social Media', 'Website', 'Blog', 'SEO', 'Advertising', 'Email Marketing', 'Video Production'],
+    'content_type': [
+        'Social Media Caption', 'Poster Content', 'Carousel Content', 'Reel Script',
+        'Video Script', 'Blog Article', 'Website Content', 'SEO Article',
+        'Product Description', 'Email Marketing Content',
+    ],
+    'status': [
+        'Idea', 'Briefing', 'Pending', 'Content Writing', 'Editing',
+        'Internal Review', 'Design / Production', 'Final Review', 'Review',
+        'Client Approval', 'Approved', 'Scheduled', 'Published', 'Delivered',
+        'Draft', 'Revision Required', 'Rejected', 'On Hold', 'Cancelled',
+    ],
     'priority': ['Low', 'Medium', 'High', 'Urgent'],
 }
 
@@ -175,7 +190,8 @@ def add_content_item(request):
     editors = org.members.filter(role__iexact='Editor').select_related('user')
 
     if request.method == 'POST':
-        client_id = request.POST.get('client_id')
+        client_id = request.POST.get('client_id') or request.POST.get('lead_id')
+        project_id = request.POST.get('project_id')
         editor_id = request.POST.get('editor_id')
         video_title = request.POST.get('video_title', '').strip()
         date_received = request.POST.get('date_received') or None
@@ -203,18 +219,75 @@ def add_content_item(request):
 
         try:
             client_obj = Lead.objects.get(id=client_id, organization=org)
+            project_obj = None
+            if project_id:
+                from activities.models import Task
+                project_obj = Task.objects.filter(id=project_id).filter(Q(organization=org) | Q(lead__organization=org)).first()
+            campaign_obj = None
+            campaign_id = request.POST.get('campaign_id')
+            if campaign_id and str(campaign_id).isdigit():
+                from campaigns.models import Campaign
+                campaign_obj = Campaign.objects.filter(id=int(campaign_id), organization=org).first()
+
             editor_obj = None
             if editor_id:
                 editor_obj = UserProfile.objects.get(id=editor_id, organization=org)
+            writer_obj = UserProfile.objects.filter(id=request.POST.get('content_writer_id'), organization=org).first() if request.POST.get('content_writer_id', '').isdigit() else None
+            designer_obj = UserProfile.objects.filter(id=request.POST.get('designer_id'), organization=org).first() if request.POST.get('designer_id', '').isdigit() else None
+            reviewer_obj = UserProfile.objects.filter(id=request.POST.get('reviewer_id'), organization=org).first() if request.POST.get('reviewer_id', '').isdigit() else None
+            if not reviewer_obj:
+                cms_cfg = CMSSettings.objects.filter(organization=org).first()
+                if cms_cfg and cms_cfg.default_reviewer:
+                    reviewer_obj = cms_cfg.default_reviewer
 
-            ContentItem.objects.create(
-                organization=org, client=client_obj, video_title=video_title,
-                editor=editor_obj, date_received=date_received, due_date=due_date,
+            content_text = request.POST.get('content_text', '').strip() or None
+            original_brief = request.POST.get('original_brief', '').strip() or None
+            description = request.POST.get('description', '').strip() or None
+
+            item = ContentItem.objects.create(
+                organization=org, client=client_obj, project=project_obj, campaign=campaign_obj,
+                video_title=video_title,
+                content_category=request.POST.get('content_category', 'Social Media'),
+                content_type=request.POST.get('content_type', 'Video Script'),
+                platform=request.POST.get('platform', '').strip() or None,
+                description=description,
+                original_brief=original_brief,
+                content_text=content_text,
+                editor=editor_obj, content_writer=writer_obj, designer=designer_obj, reviewer=reviewer_obj,
+                date_received=date_received,
+                start_date=request.POST.get('start_date') or None,
+                due_date=due_date,
                 status=status, priority=priority, notes=notes,
+                approved_by=request.user.profile if status == 'Approved' else None,
+                approved_at=timezone.now() if status == 'Approved' else None,
             )
+            ContentVersion.objects.create(
+                content_item=item,
+                version_number=1,
+                title=item.video_title,
+                content_text=item.content_text or item.notes or '',
+                status_at_version=item.status,
+                is_approved_version=(item.status == 'Approved'),
+                change_summary='Initial version',
+                created_by=request.user.profile,
+            )
+            ContentActivityLog.objects.create(
+                content_item=item,
+                actor=request.user.profile,
+                action='Created',
+                to_status=item.status,
+                details=f"Created content '{item.video_title}'."
+            )
+            for assignee in (editor_obj, writer_obj, designer_obj, reviewer_obj):
+                if assignee and assignee.user and assignee.user != request.user:
+                    SystemNotification.objects.create(
+                        user=assignee.user,
+                        message=f"New CMS assignment: '{item.video_title}' for {client_obj.company or client_obj.name}.",
+                        type='info'
+                    )
             SystemNotification.objects.create(user=request.user, message=f"Content item '{video_title}' created successfully.", type='success')
             if is_ajax:
-                return JsonResponse({'success': True, 'message': f"Content item '{video_title}' created successfully."})
+                return JsonResponse({'success': True, 'item_id': item.id, 'message': f"Content item '{video_title}' created successfully."})
             return redirect('content_tracker')
         except Exception as e:
             if is_ajax:
@@ -256,7 +329,8 @@ def edit_content_item(request, item_id):
         return redirect('content_tracker')
 
     if request.method == 'POST':
-        client_id = request.POST.get('client_id')
+        client_id = request.POST.get('client_id') or request.POST.get('lead_id')
+        project_id = request.POST.get('project_id')
         editor_id = request.POST.get('editor_id')
         video_title = request.POST.get('video_title', '').strip()
         date_received = request.POST.get('date_received') or None
@@ -283,6 +357,12 @@ def edit_content_item(request, item_id):
 
         try:
             client_obj = Lead.objects.get(id=client_id, organization=org)
+            project_id = request.POST.get('project_id')
+            if project_id:
+                from activities.models import Task
+                item.project = Task.objects.filter(id=project_id).filter(Q(organization=org) | Q(lead__organization=org)).first()
+            elif 'project_id' in request.POST:
+                item.project = None
             editor_obj = None
             if editor_id:
                 editor_obj = UserProfile.objects.get(id=editor_id, organization=org)
@@ -293,6 +373,9 @@ def edit_content_item(request, item_id):
             item.date_received = date_received
             item.due_date = due_date
             item.status = status
+            if status == 'Approved' and not item.approved_at:
+                item.approved_by = request.user.profile
+                item.approved_at = timezone.now()
             item.priority = priority
             item.notes = notes
             item.save()
@@ -385,6 +468,8 @@ def mark_content_complete(request, item_id):
 
 @login_required
 @page_permission_required('content_tracker')
+@login_required
+@page_permission_required('content_tracker')
 def update_content_item_status(request, item_id):
     """Inline update status of a content item via AJAX (accessible to Editors and Content Managers)."""
     if request.method == 'POST':
@@ -402,7 +487,12 @@ def update_content_item_status(request, item_id):
                 return JsonResponse({'success': False, 'error': 'Status cannot be empty.'})
 
             item.status = status_val
+            if status_val == 'Approved':
+                item.approved_by = request.user.profile
+                item.approved_at = timezone.now()
             item.save()
+            from core.utils import log_audit_event
+            log_audit_event(request, f'CMS_STATUS_{status_val.upper()}', 'content_tracker', item, f"Updated status to {status_val}")
             return JsonResponse({'success': True, 'message': f"Status updated to '{status_val}'.", 'status': item.status})
         except ContentItem.DoesNotExist:
             return JsonResponse({'success': False, 'error': 'Content item not found.'}, status=404)
@@ -623,15 +713,29 @@ def import_content_items(request):
 @login_required
 @page_permission_required('content_settings')
 def content_settings_view(request):
-    """Manage Content Tracker dropdown options."""
+    """Manage Content Tracker dropdown options and CMS workflow settings."""
     org = request.user.profile.organization
-    
-    # Remove obsolete categories from database
-    ContentDropdownOption.objects.filter(
-        organization=org, 
-        category__in=['platform', 'post_type', 'editor_status', 'campaign_status', 'marketer_status']
-    ).delete()
-    
+    cms_settings, _ = CMSSettings.objects.get_or_create(organization=org)
+
+    if request.method == 'POST' and request.POST.get('action') == 'save_workflow_settings':
+        cms_settings.require_internal_review = request.POST.get('require_internal_review') in ['on', 'true', '1']
+        cms_settings.require_client_approval = request.POST.get('require_client_approval') in ['on', 'true', '1']
+        if request.POST.get('max_revisions_allowed', '').isdigit():
+            cms_settings.max_revisions_allowed = int(request.POST['max_revisions_allowed'])
+        rev_id = request.POST.get('default_reviewer_id', '')
+        cms_settings.default_reviewer = UserProfile.objects.filter(id=int(rev_id), organization=org).first() if rev_id.isdigit() else None
+        cms_settings.notify_on_assignment = request.POST.get('notify_on_assignment') in ['on', 'true', '1']
+        cms_settings.notify_on_deadline = request.POST.get('notify_on_deadline') in ['on', 'true', '1']
+        cms_settings.notify_on_overdue = request.POST.get('notify_on_overdue') in ['on', 'true', '1']
+        cms_settings.notify_on_review = request.POST.get('notify_on_review') in ['on', 'true', '1']
+        cms_settings.notify_on_approval = request.POST.get('notify_on_approval') in ['on', 'true', '1']
+        cms_settings.save()
+        log_audit_event(request, 'UPDATE_CMS_SETTINGS', 'content_tracker', cms_settings, 'Updated CMS workflow and notification settings.')
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            return JsonResponse({'success': True, 'message': 'CMS settings saved.'})
+        SystemNotification.objects.create(user=request.user, message='CMS workflow settings saved.', type='success')
+        return redirect('content_settings')
+
     _seed_content_defaults(org)
 
     categories = ContentDropdownOption.CATEGORY_CHOICES
@@ -642,9 +746,12 @@ def content_settings_view(request):
             'items': ContentDropdownOption.objects.filter(organization=org, category=cat_key).order_by('display_order', 'value'),
         }
 
+    staff = UserProfile.objects.filter(organization=org).select_related('user')
     context = {
         'all_options': all_options,
         'categories': categories,
+        'cms_settings': cms_settings,
+        'staff': staff,
     }
     return render(request, 'content_settings.html', context)
 
@@ -719,6 +826,7 @@ def delete_content_option(request, option_id):
 
 
 @login_required
+@page_permission_required('post_management')
 def post_management_view(request):
     org = request.user.profile.organization
     today = timezone.now().date()
@@ -756,6 +864,7 @@ def post_management_view(request):
 
 
 @login_required
+@page_permission_required('post_management')
 def post_management_update(request):
     if request.method == 'POST':
         try:
@@ -784,29 +893,71 @@ def post_management_update(request):
 
 
 @login_required
+@page_permission_required('editor_dashboard')
 def editor_dashboard_view(request):
     org = request.user.profile.organization
-    items = ContentItem.objects.filter(organization=org)
+    profile = request.user.profile
+    role_lower = (profile.role or '').lower()
+    is_manager = request.user.is_superuser or any(r in role_lower for r in ['admin', 'manager', 'reviewer'])
+
+    all_items = ContentItem.objects.filter(organization=org).select_related('client', 'project', 'editor__user', 'content_writer__user', 'designer__user', 'reviewer__user')
+    if is_manager:
+        items = all_items
+    else:
+        items = all_items.filter(
+            Q(editor=profile) | Q(content_writer=profile) | Q(designer=profile) | Q(reviewer=profile)
+        )
+
+    # Optional Filters
+    priority_f = request.GET.get('priority', '').strip()
+    client_f = request.GET.get('client_id', '').strip()
+    project_f = request.GET.get('project_id', '').strip()
+    if priority_f:
+        items = items.filter(priority__iexact=priority_f)
+    if client_f and client_f.isdigit():
+        items = items.filter(client_id=int(client_f))
+    if project_f and project_f.isdigit():
+        items = items.filter(project_id=int(project_f))
+
     today = timezone.now().date()
-    
+    my_assigned_items = all_items.filter(
+        Q(editor=profile) | Q(content_writer=profile) | Q(designer=profile) | Q(reviewer=profile)
+    )
+
+    # Real avg completion time from completed/approved items
+    completed_durations = []
+    for ci in items.filter(status__in=['Approved', 'Published', 'Delivered']):
+        if ci.completion_date and ci.start_date:
+            completed_durations.append(max(0, (ci.completion_date - ci.start_date).days))
+        elif ci.approved_at and ci.created_at:
+            completed_durations.append(max(0.0, (ci.approved_at - ci.created_at).total_seconds() / 86400.0))
+    if completed_durations:
+        avg_days = round(sum(completed_durations) / len(completed_durations), 1)
+        avg_editing_str = f"{avg_days} days"
+    else:
+        avg_editing_str = "N/A"
+
     # KPI Data
     total_count = items.count()
-    in_editing_count = items.filter(status='Editing').count()
-    review_count = items.filter(status='Review').count()
+    in_editing_count = items.filter(status__in=['Editing', 'Content Writing', 'Design / Production']).count()
+    review_count = items.filter(status__in=['Review', 'Internal Review', 'Final Review', 'Client Approval']).count()
+    revision_count = items.filter(status='Revision Required').count()
     approved_count = items.filter(status='Approved').count()
-    published_count = items.filter(status='Published').count()
-    overdue_count = items.filter(due_date__lt=today).exclude(status__in=['Published', 'Approved']).count()
+    published_count = items.filter(status__in=['Published', 'Delivered']).count()
+    overdue_count = items.filter(due_date__lt=today).exclude(status__in=['Published', 'Delivered', 'Approved', 'Cancelled']).count()
     active_editors_count = items.filter(editor__isnull=False).values('editor').distinct().count()
 
     kpi = {
         'total_videos': total_count,
+        'my_assigned': my_assigned_items.count(),
         'in_editing': in_editing_count,
         'pending_review': review_count,
+        'revisions': revision_count,
         'approved': approved_count,
         'published': published_count,
         'overdue': overdue_count,
         'active_editors': active_editors_count,
-        'avg_editing_time': '2.5 days' if total_count > 0 else '0 hrs'
+        'avg_editing_time': avg_editing_str,
     }
 
     total = total_count or 1
@@ -829,9 +980,14 @@ def editor_dashboard_view(request):
     monthly_perf_labels = []
     monthly_perf_data = []
     for i in range(5, -1, -1):
-        month_target = (today.replace(day=1) - timedelta(days=i*30))
+        t_month = today.month - i
+        t_year = today.year
+        while t_month <= 0:
+            t_month += 12
+            t_year -= 1
+        month_target = today.replace(year=t_year, month=t_month, day=1)
         monthly_perf_labels.append(month_target.strftime('%b %Y'))
-        m_count = items.filter(created_at__year=month_target.year, created_at__month=month_target.month).count()
+        m_count = items.filter(created_at__year=t_year, created_at__month=t_month).count()
         monthly_perf_data.append(m_count)
     
     status_dist_labels = ['Pending', 'Editing', 'Review', 'Approved', 'Published', 'Scheduled']
@@ -903,4 +1059,190 @@ def editor_dashboard_view(request):
         'status_summary': status_summary,
         'priority': priority
     }
+    if request.GET.get('format') == 'json':
+        return JsonResponse({
+            'success': True,
+            'kpi': kpi,
+            'my_tasks_count': my_assigned_items.count(),
+            'items': [
+                {
+                    'id': it.id, 'title': it.video_title, 'status': it.status, 'priority': it.priority,
+                    'client_id': it.client_id, 'project_id': it.project_id,
+                    'due_date': it.due_date.isoformat() if it.due_date else None,
+                }
+                for it in items[:50]
+            ]
+        })
     return render(request, 'editor_dashboard.html', context)
+
+
+@login_required
+@page_permission_required('content_tracker')
+def content_item_detail(request, item_id):
+    """Return full CMS content detail including versions, attachments, comments, and workflow history."""
+    org = request.user.profile.organization
+    item = get_object_or_404(ContentItem, id=item_id, organization=org)
+    versions = [
+        {
+            'version_number': v.version_number,
+            'title': v.title,
+            'content_text': v.content_text or '',
+            'status_at_version': v.status_at_version,
+            'is_approved_version': v.is_approved_version,
+            'change_summary': v.change_summary or '',
+            'created_at': v.created_at.isoformat(),
+        }
+        for v in item.versions.all()
+    ]
+    comments = [
+        {
+            'id': c.id,
+            'comment_type': c.comment_type,
+            'message': c.message,
+            'author': c.author.user.get_full_name() or c.author.user.username if c.author else 'System',
+            'created_at': c.created_at.isoformat(),
+        }
+        for c in item.comments.all()
+    ]
+    logs = [
+        {
+            'action': l.action,
+            'from_status': l.from_status,
+            'to_status': l.to_status,
+            'details': l.details,
+            'created_at': l.created_at.isoformat(),
+        }
+        for l in item.activity_logs.all()[:30]
+    ]
+    return JsonResponse({
+        'success': True,
+        'item': {
+            'id': item.id,
+            'title': item.video_title,
+            'client_id': item.client_id,
+            'project_id': item.project_id,
+            'campaign_id': item.campaign_id,
+            'content_category': item.content_category,
+            'content_type': item.content_type,
+            'platform': item.platform or '',
+            'description': item.description or '',
+            'original_brief': item.original_brief or '',
+            'content_text': item.content_text or '',
+            'status': item.status,
+            'priority': item.priority,
+            'current_version': item.current_version,
+            'revision_count': item.revision_count,
+        },
+        'versions': versions,
+        'comments': comments,
+        'activity_logs': logs,
+    })
+
+
+@login_required
+@page_permission_required('content_tracker')
+def submit_content_review(request, item_id):
+    """Advance CMS content through review, revision, approval, and delivery while preserving version history."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=405)
+
+    org = request.user.profile.organization
+    profile = request.user.profile
+    item = get_object_or_404(ContentItem, id=item_id, organization=org)
+    action = (request.POST.get('action') or '').strip().lower()
+    feedback = (request.POST.get('feedback') or '').strip()
+    new_text = request.POST.get('content_text')
+
+    old_status = item.status
+    new_version_created = False
+
+    if new_text is not None and new_text != item.content_text:
+        # Never overwrite an approved version; always create a new version
+        item.current_version += 1
+        item.content_text = new_text
+        ContentVersion.objects.create(
+            content_item=item,
+            version_number=item.current_version,
+            title=item.video_title,
+            content_text=new_text,
+            status_at_version=item.status,
+            is_approved_version=False,
+            change_summary=request.POST.get('change_summary', f'Updated content in v{item.current_version}'),
+            created_by=profile,
+        )
+        new_version_created = True
+
+    if action == 'submit_for_review':
+        item.status = 'Internal Review'
+    elif action == 'approve_internal':
+        item.status = 'Client Approval'
+    elif action == 'request_revision':
+        item.status = 'Revision Required'
+        item.revision_count += 1
+        if feedback:
+            ContentComment.objects.create(
+                content_item=item, author=profile, comment_type='revision_request', message=feedback
+            )
+        for target in (item.content_writer, item.editor, item.designer):
+            if target and target.user and target.user != request.user:
+                SystemNotification.objects.create(
+                    user=target.user,
+                    message=f"Revision requested on '{item.video_title}': {feedback or 'See comments.'}",
+                    type='warning'
+                )
+    elif action in ('approve_final', 'client_approve'):
+        item.status = 'Approved'
+        item.approved_by = profile
+        item.approved_at = timezone.now()
+        latest_v = item.versions.order_by('-version_number').first()
+        if latest_v:
+            latest_v.is_approved_version = True
+            latest_v.status_at_version = 'Approved'
+            latest_v.save(update_fields=['is_approved_version', 'status_at_version'])
+        else:
+            ContentVersion.objects.create(
+                content_item=item, version_number=item.current_version, title=item.video_title,
+                content_text=item.content_text or '', status_at_version='Approved',
+                is_approved_version=True, change_summary='Approved version', created_by=profile,
+            )
+    elif action in ('deliver_publish', 'publish'):
+        item.status = 'Published'
+        item.completion_date = timezone.now().date()
+    else:
+        return JsonResponse({'success': False, 'error': 'Invalid review action.'}, status=400)
+
+    item.save()
+    ContentActivityLog.objects.create(
+        content_item=item, actor=profile, action=action,
+        from_status=old_status, to_status=item.status,
+        details=feedback or f"Transitioned from {old_status} to {item.status}."
+    )
+    log_audit_event(request, f'CMS_{action.upper()}', 'content_tracker', item, f"{old_status} -> {item.status}")
+
+    return JsonResponse({
+        'success': True,
+        'status': item.status,
+        'current_version': item.current_version,
+        'revision_count': item.revision_count,
+        'new_version_created': new_version_created,
+    })
+
+
+@login_required
+@page_permission_required('content_tracker')
+def add_content_comment(request, item_id):
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=405)
+    org = request.user.profile.organization
+    item = get_object_or_404(ContentItem, id=item_id, organization=org)
+    msg = (request.POST.get('message') or '').strip()
+    if not msg:
+        return JsonResponse({'success': False, 'error': 'Comment message is required.'}, status=400)
+    c = ContentComment.objects.create(
+        content_item=item,
+        author=request.user.profile,
+        comment_type=request.POST.get('comment_type', 'comment'),
+        message=msg,
+    )
+    return JsonResponse({'success': True, 'comment_id': c.id})
+

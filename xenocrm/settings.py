@@ -121,10 +121,18 @@ if not DEBUG and 'test' not in sys.argv:
     CSRF_COOKIE_SECURE = env.bool('CSRF_COOKIE_SECURE', default=True)
     SECURE_BROWSER_XSS_FILTER = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
+    SECURE_HSTS_SECONDS = env.int('SECURE_HSTS_SECONDS', default=31536000)
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 else:
     SECURE_SSL_REDIRECT = False
     SESSION_COOKIE_SECURE = False
     CSRF_COOKIE_SECURE = False
+
+SESSION_COOKIE_HTTPONLY = True
+X_FRAME_OPTIONS = 'SAMEORIGIN'
+SECURE_REFERRER_POLICY = 'same-origin'
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 
 
 # Application definition
@@ -169,7 +177,6 @@ TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
         'DIRS': [BASE_DIR / 'templates'],
-        'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
                 'django.template.context_processors.debug',
@@ -179,11 +186,43 @@ TEMPLATES = [
                 'django.contrib.messages.context_processors.messages',
                 'core.context_processors.unread_notifications_count',
             ],
+            'loaders': [
+                ('django.template.loaders.cached.Loader', [
+                    'django.template.loaders.filesystem.Loader',
+                    'django.template.loaders.app_directories.Loader',
+                ]),
+            ] if (not DEBUG and 'test' not in sys.argv) else [
+                'django.template.loaders.filesystem.Loader',
+                'django.template.loaders.app_directories.Loader',
+            ],
         },
     },
 ]
 
 WSGI_APPLICATION = 'xenocrm.wsgi.application'
+
+
+# Caching & Sessions (in-memory cache backed by DB for sessions)
+REDIS_URL = env('REDIS_URL', default='')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'TIMEOUT': 300,
+        }
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'xenocrm-default-cache',
+            'TIMEOUT': 300,
+            'OPTIONS': {'MAX_ENTRIES': 5000},
+        }
+    }
+
+SESSION_ENGINE = 'django.contrib.sessions.backends.cached_db'
 
 
 # Database
@@ -192,11 +231,12 @@ WSGI_APPLICATION = 'xenocrm.wsgi.application'
 db_url = os.environ.get('DATABASE_URL', '')
 is_local_db = 'localhost' in db_url or '127.0.0.1' in db_url or 'sqlite' in db_url
 is_pooler = ':6543' in db_url or 'pooler.supabase.com' in db_url
+default_conn_max_age = 0 if DEBUG else (60 if is_pooler else 600)
 
 DATABASES = {
     'default': dj_database_url.config(
         default=db_url,
-        conn_max_age=0 if DEBUG or is_pooler or not is_local_db else env.int('CONN_MAX_AGE', default=600),
+        conn_max_age=env.int('CONN_MAX_AGE', default=default_conn_max_age),
         conn_health_checks=True,
         ssl_require=env.bool('DB_SSL_REQUIRE', default=not is_local_db),
     )
@@ -205,18 +245,20 @@ if is_pooler or not is_local_db:
     DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = True
 
 
-# Password hashing — plain text (no hashing), for development/internal use only
+# Password hashing — PBKDF2 primary with legacy plain-text fallback for seamless migration
 PASSWORD_HASHERS = [
-    'core.hashers.PlainTextPasswordHasher',
-    'core.hashers.PlainAliasPasswordHasher',
     'django.contrib.auth.hashers.PBKDF2PasswordHasher',
     'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
     'django.contrib.auth.hashers.Argon2PasswordHasher',
     'django.contrib.auth.hashers.BCryptSHA256PasswordHasher',
+    'core.hashers.PlainTextPasswordHasher',
+    'core.hashers.PlainAliasPasswordHasher',
 ]
 
-# Password validation — disabled
-AUTH_PASSWORD_VALIDATORS = []
+# Password validation
+AUTH_PASSWORD_VALIDATORS = [
+    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 6}},
+]
 
 
 # Internationalization
@@ -339,7 +381,8 @@ EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default=env('EMAIL_HOST_USER', default='noreply@xenocrm.com'))
 SERVER_EMAIL = env('SERVER_EMAIL', default=DEFAULT_FROM_EMAIL)
 
-# WhatsApp Business Meta Cloud API Settings
-WHATSAPP_CLOUD_API_TOKEN = env('WHATSAPP_CLOUD_API_TOKEN', default='EAAUDkJUZBQyMBSRMGlo5MUDObbvNk1LrO9mvmZBEHsDs09Of235bQoOJGX2oHInJwwqTjYSTuxjvCOHnf76p70JZBnZBTOpdfCLWOmabho7EXIvKLeIxFUiyyff09bMo29dRHRAivcakReol9RtlavZAK0JDjKgSgZAw5MkpEjRRZA8C245FuxMYPZAPvj91EU0RsEnTpIpEePS1yNV2T6oxkPELl0HI2ZBjQenSI10o3l9cCtJKMqrqlbCr0lvhUTmZBIlPBjHeEJLUl9PBt9I3zOdYCCubK1v4vOvwZDZD')
-WHATSAPP_PHONE_NUMBER_ID = env('WHATSAPP_PHONE_NUMBER_ID', default='1249495338254585')
-WHATSAPP_BUSINESS_ACCOUNT_ID = env('WHATSAPP_BUSINESS_ACCOUNT_ID', default='1753452545807653')
+# WhatsApp Business Meta Cloud API & Meta Marketing API Settings (read strictly from env)
+WHATSAPP_CLOUD_API_TOKEN = env('WHATSAPP_CLOUD_API_TOKEN', default='')
+WHATSAPP_PHONE_NUMBER_ID = env('WHATSAPP_PHONE_NUMBER_ID', default='')
+WHATSAPP_BUSINESS_ACCOUNT_ID = env('WHATSAPP_BUSINESS_ACCOUNT_ID', default='')
+META_GRAPH_API_VERSION = env('META_GRAPH_API_VERSION', default='v21.0')

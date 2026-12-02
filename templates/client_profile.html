@@ -16,25 +16,53 @@
 <main class="pt-4 p-margin-edge min-h-screen">
     <div class="w-full max-w-7xl mx-auto space-y-6">
         <!-- Page Header / Breadcrumbs -->
-        <div class="flex items-center gap-2 mb-4 text-xs font-semibold text-slate-500">
-            <a href="{% url 'clients' %}" class="hover:text-brand-600 transition-colors">Clients</a>
-            <span class="material-symbols-outlined text-[14px]">chevron_right</span>
-            <span class="text-brand-600 font-bold">Client Profile</span>
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div class="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <a href="{% url 'clients' %}" class="hover:text-brand-600 transition-colors">Clients</a>
+                <span class="material-symbols-outlined text-[14px]">chevron_right</span>
+                <span class="text-brand-600 font-bold">Client Profile</span>
+            </div>
+            <div class="flex items-center gap-2">
+                {% if can_edit_client %}
+                <button type="button" onclick="openEditClientModal()"
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-brand-300 shadow-xs transition-all">
+                    <i data-lucide="pencil" class="w-3.5 h-3.5 text-brand-600"></i>
+                    <span>Edit Client</span>
+                </button>
+                {% endif %}
+                {% if can_delete_client %}
+                <button type="button" onclick="openDeleteClientModal()"
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white border border-red-200 text-red-600 hover:bg-red-50 shadow-xs transition-all">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    <span>Delete Client</span>
+                </button>
+                {% endif %}
+            </div>
         </div>
 
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start min-w-0">
             <div class="col-span-1 xl:col-span-8 space-y-6 min-w-0">
                 <!-- Company Header Card -->
                 <div class="glass-card rounded-2xl p-6 sm:p-8 shadow-sm border border-slate-200/80 bg-white space-y-6">
-                    <div class="flex flex-col md:flex-row items-center gap-6 pb-6 border-b border-slate-100">
+                    <div class="flex flex-col md:flex-row items-center gap-6 pb-2">
                         <div class="relative shrink-0">
                             <div class="w-20 h-20 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center font-bold text-2xl border-2 border-brand-100 shadow-md">
                                 {{ company_name|slice:":2"|upper }}
                             </div>
                         </div>
                         <div class="flex-1 w-full space-y-1 text-center md:text-left">
-                            <h1 class="text-2xl font-bold text-slate-900">{{ company_name }}</h1>
-                            <p class="text-sm text-slate-500">Client Profile • {{ leads|length }} Associated Contact{{ leads|length|pluralize }}</p>
+                            <div class="flex flex-wrap items-center justify-center md:justify-start gap-2">
+                                <h1 class="text-2xl font-bold text-slate-900">{{ company_name }}</h1>
+                                {% if primary_lead.status %}
+                                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-brand-50 text-brand-600 border border-brand-200">
+                                    {{ primary_lead.status }}
+                                </span>
+                                {% endif %}
+                            </div>
+                            <p class="text-sm text-slate-500">
+                                Client Profile • {{ leads|length }} Associated Contact{{ leads|length|pluralize }}
+                                {% if primary_lead.industry %} • {{ primary_lead.industry }}{% endif %}
+                            </p>
                         </div>
                         <div class="text-center md:text-right shrink-0">
                             <div class="text-xs text-slate-400 uppercase tracking-wider font-bold">Total Contract Value</div>
@@ -44,11 +72,15 @@
                 </div>
 
                 <!-- Tabbed Navigation -->
-                <div class="border-b border-outline-variant">
-                    <nav class="flex gap-8">
-                        <a class="py-4 font-button border-b-2 border-primary text-primary transition-all active-tab-link" href="#" onclick="switchTab(event, 'tab-contacts')">Contacts ({{ leads|length }})</a>
-                        <a class="py-4 font-button border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-timeline')">Activity Timeline</a>
-                        <a class="py-4 font-button border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-agreements')">Agreements ({{ agreements|length }})</a>
+                <div class="border-b border-outline-variant overflow-x-auto">
+                    <nav id="client-profile-tabs" class="flex gap-6 whitespace-nowrap text-sm font-semibold">
+                        <a class="py-3.5 border-b-2 border-primary text-primary transition-all active-tab-link" href="#" onclick="switchTab(event, 'tab-contacts')">Contacts ({{ leads|length }})</a>
+                        <a class="py-3.5 border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-projects')">Projects ({{ projects|length }})</a>
+                        <a class="py-3.5 border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-finance')">Invoices &amp; Payments ({{ invoices|length }})</a>
+                        <a class="py-3.5 border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-quotations')">Quotations ({{ quotations|length }})</a>
+                        <a class="py-3.5 border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-agreements')">Agreements ({{ agreements|length }})</a>
+                        <a class="py-3.5 border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-cms')">CMS ({{ content_items|length }})</a>
+                        <a class="py-3.5 border-b-2 border-transparent text-secondary hover:text-on-surface transition-all" href="#" onclick="switchTab(event, 'tab-timeline')">Activity Timeline</a>
                     </nav>
                 </div>
 
@@ -80,15 +112,21 @@
                                                 {{ lead.name }}
                                             </a>
                                         </td>
-                                        <td class="px-3 py-3 text-secondary">{{ lead.email }}</td>
+                                        <td class="px-3 py-3 text-secondary">{{ lead.email|default:"-" }}</td>
                                         <td class="px-3 py-3 text-secondary">{{ lead.phone_number|default:"-" }}</td>
                                         <td class="px-3 py-3 text-center">
                                             <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-tight {{ lead.status_badge_class }}" style="{{ lead.status_badge_style|default:'' }}">
                                                 {{ lead.stage|default:lead.status }}
                                             </span>
                                         </td>
-                                        <td class="px-3 py-3 text-right">
+                                        <td class="px-3 py-3 text-right whitespace-nowrap space-x-3">
                                             <a href="{% url 'contact_detail' lead.id %}" class="text-primary hover:underline text-xs font-bold">View Profile</a>
+                                            {% if can_edit_client %}
+                                            <a href="{% url 'edit_lead' lead.id %}" class="text-slate-600 hover:text-brand-600 text-xs font-bold">Edit</a>
+                                            {% endif %}
+                                            {% if can_delete_client %}
+                                            <button type="button" onclick="deleteContactRecord({{ lead.id }}, '{{ lead.name|escapejs }}')" class="text-red-500 hover:text-red-700 text-xs font-bold">Delete</button>
+                                            {% endif %}
                                         </td>
                                     </tr>
                                     {% endfor %}
@@ -98,28 +136,95 @@
                     </div>
                 </div>
 
-                <!-- Timeline Tab -->
-                <div id="tab-timeline" class="glass-card rounded-xl p-6 border border-outline-variant/30 tab-content hidden">
-                    <h3 class="font-headline-md text-[18px] font-bold mb-6">Combined Activity Timeline</h3>
-                    <div class="space-y-6 relative before:absolute before:left-4 before:top-2 before:bottom-2 before:w-[1px] before:bg-outline-variant/30">
-                        {% for activity in activities %}
-                        <div class="relative pl-10">
-                            <div class="absolute left-0 top-0 w-8 h-8 rounded-full bg-primary-container flex items-center justify-center text-primary z-10">
-                                <span class="material-symbols-outlined text-[18px]">
-                                    {% if activity.type == 'Email' %}mail{% elif activity.type == 'Call' %}call{% elif activity.type == 'Meeting' %}calendar_today{% else %}description{% endif %}
-                                </span>
+                <!-- Projects Tab -->
+                <div id="tab-projects" class="tab-content hidden">
+                    <div class="glass-card rounded-xl p-6 border border-outline-variant/30 space-y-4">
+                        <div class="flex justify-between items-center mb-4">
+                            <h3 class="font-headline-md text-[18px] font-bold">Projects &amp; Deliverables</h3>
+                            <a href="{% url 'projects' %}" class="bg-primary text-on-primary px-4 py-2 rounded-lg text-xs font-bold hover:shadow-lg transition-all">Open Projects</a>
+                        </div>
+                        <div class="space-y-3">
+                            {% for proj in projects %}
+                            <div class="bg-surface-container-low border border-outline-variant/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                    <div class="font-bold text-slate-900">{{ proj.title }}</div>
+                                    <div class="text-xs text-slate-500 mt-0.5">
+                                        Due: {{ proj.due_date|date:"M d, Y"|default:"No due date" }}
+                                        {% if proj.status %} • Status: <span class="font-semibold text-brand-600">{{ proj.status.name }}</span>{% endif %}
+                                    </div>
+                                </div>
+                                <div class="text-right">
+                                    <span class="text-xs font-bold text-slate-700">{{ proj.calculated_progress }}% Complete</span>
+                                </div>
                             </div>
-                            <div class="bg-surface-container-low rounded-xl p-4 border border-outline-variant/30">
-                                <p class="font-body-sm font-bold flex justify-between items-start">
-                                    <span>{{ activity.type }} <span class="text-secondary font-normal text-xs">with {{ activity.lead.name }}</span></span>
-                                    <span class="text-xs text-outline font-normal">{{ activity.timestamp|date:"M d, Y h:i a" }}</span>
-                                </p>
-                                <p class="text-sm text-secondary mt-1">{{ activity.description }}</p>
+                            {% empty %}
+                            <p class="text-sm text-secondary text-center py-6">No projects linked to this client yet.</p>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Invoices & Payments Tab -->
+                <div id="tab-finance" class="tab-content hidden">
+                    <div class="glass-card rounded-xl p-6 border border-outline-variant/30 space-y-4">
+                        <div class="flex flex-wrap justify-between items-center gap-3 mb-4">
+                            <h3 class="font-headline-md text-[18px] font-bold">Invoices &amp; Payment History</h3>
+                            <div class="flex items-center gap-4 text-xs">
+                                <span>Invoiced: <strong class="text-slate-900">₹{{ total_invoiced|floatformat:2 }}</strong></span>
+                                <span>Received: <strong class="text-emerald-600">₹{{ total_received|floatformat:2 }}</strong></span>
+                                <span>Balance Due: <strong class="text-amber-600">₹{{ outstanding_balance|floatformat:2 }}</strong></span>
                             </div>
                         </div>
-                        {% empty %}
-                        <p class="text-sm text-outline pl-10">No activities recorded for this company yet.</p>
-                        {% endfor %}
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left border-collapse text-xs">
+                                <thead>
+                                    <tr class="border-b border-outline-variant text-[11px] font-bold text-outline uppercase">
+                                        <th class="px-3 py-2">Invoice #</th>
+                                        <th class="px-3 py-2">Date</th>
+                                        <th class="px-3 py-2 text-right">Total</th>
+                                        <th class="px-3 py-2 text-right">Paid</th>
+                                        <th class="px-3 py-2 text-right">Balance</th>
+                                        <th class="px-3 py-2 text-center">Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-outline-variant/30">
+                                    {% for inv in invoices %}
+                                    <tr>
+                                        <td class="px-3 py-2.5 font-bold"><a href="{% url 'invoice_detail' inv.id %}" class="text-primary hover:underline">{{ inv.invoice_number }}</a></td>
+                                        <td class="px-3 py-2.5 text-secondary">{{ inv.invoice_date|date:"M d, Y" }}</td>
+                                        <td class="px-3 py-2.5 text-right font-semibold">₹{{ inv.grand_total|floatformat:2 }}</td>
+                                        <td class="px-3 py-2.5 text-right text-emerald-600 font-semibold">₹{{ inv.amount_paid|floatformat:2 }}</td>
+                                        <td class="px-3 py-2.5 text-right text-amber-600 font-semibold">₹{{ inv.balance_due|floatformat:2 }}</td>
+                                        <td class="px-3 py-2.5 text-center font-bold">{{ inv.status }}</td>
+                                    </tr>
+                                    {% empty %}
+                                    <tr><td colspan="6" class="px-3 py-6 text-center text-secondary">No invoices recorded for this client.</td></tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Quotations Tab -->
+                <div id="tab-quotations" class="tab-content hidden">
+                    <div class="glass-card rounded-xl p-6 border border-outline-variant/30 space-y-4">
+                        <div class="flex justify-between items-center mb-4">
+                            <h3 class="font-headline-md text-[18px] font-bold">Quotations</h3>
+                            <a href="{% url 'quotation_create' %}?lead_id={{ primary_lead.id }}" class="bg-primary text-on-primary px-4 py-2 rounded-lg text-xs font-bold hover:shadow-lg transition-all">Create Quotation</a>
+                        </div>
+                        <div class="space-y-3">
+                            {% for q in quotations %}
+                            <a href="{% url 'quotation_detail' q.id %}" class="block bg-surface-container-low border border-outline-variant/40 rounded-xl p-4 hover:border-primary transition-all">
+                                <div class="flex justify-between items-center">
+                                    <span class="font-bold text-slate-900">{{ q.quotation_number }} — {{ q.project_title }}</span>
+                                    <span class="text-xs font-bold text-brand-600">₹{{ q.grand_total|floatformat:2 }} ({{ q.status }})</span>
+                                </div>
+                            </a>
+                            {% empty %}
+                            <p class="text-sm text-secondary text-center py-6">No quotations found for this client.</p>
+                            {% endfor %}
+                        </div>
                     </div>
                 </div>
 
@@ -152,26 +257,111 @@
                     </div>
                 </div>
 
+                <!-- CMS Content Tab -->
+                <div id="tab-cms" class="tab-content hidden">
+                    <div class="glass-card rounded-xl p-6 border border-outline-variant/30 space-y-4">
+                        <div class="flex justify-between items-center mb-4">
+                            <h3 class="font-headline-md text-[18px] font-bold">CMS Content Records</h3>
+                            <a href="{% url 'content_tracker' %}" class="bg-primary text-on-primary px-4 py-2 rounded-lg text-xs font-bold hover:shadow-lg transition-all">Open CMS</a>
+                        </div>
+                        <div class="space-y-3">
+                            {% for ci in content_items %}
+                            <div class="bg-surface-container-low border border-outline-variant/40 rounded-xl p-3.5 flex items-center justify-between gap-3 text-xs">
+                                <div>
+                                    <div class="font-bold text-slate-900">{{ ci.video_title }}</div>
+                                    <div class="text-slate-500">Due: {{ ci.due_date|date:"M d, Y"|default:"-" }}</div>
+                                </div>
+                                <span class="px-2.5 py-0.5 rounded-full font-bold bg-slate-100 text-slate-700">{{ ci.status }}</span>
+                            </div>
+                            {% empty %}
+                            <p class="text-sm text-secondary text-center py-6">No CMS content records for this client.</p>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Timeline Tab -->
+                <div id="tab-timeline" class="glass-card rounded-xl p-6 border border-outline-variant/30 tab-content hidden">
+                    <h3 class="font-headline-md text-[18px] font-bold mb-6">Combined Activity Timeline</h3>
+                    <div class="space-y-6 relative before:absolute before:left-4 before:top-2 before:bottom-2 before:w-[1px] before:bg-outline-variant/30">
+                        {% for activity in activities %}
+                        <div class="relative pl-10">
+                            <div class="absolute left-0 top-0 w-8 h-8 rounded-full bg-primary-container flex items-center justify-center text-primary z-10">
+                                <span class="material-symbols-outlined text-[18px]">
+                                    {% if activity.type == 'Email' %}mail{% elif activity.type == 'Call' %}call{% elif activity.type == 'Meeting' %}calendar_today{% else %}description{% endif %}
+                                </span>
+                            </div>
+                            <div class="bg-surface-container-low rounded-xl p-4 border border-outline-variant/30">
+                                <p class="font-body-sm font-bold flex justify-between items-start">
+                                    <span>{{ activity.type }} <span class="text-secondary font-normal text-xs">with {{ activity.lead.name }}</span></span>
+                                    <span class="text-xs text-outline font-normal">{{ activity.timestamp|date:"M d, Y h:i a" }}</span>
+                                </p>
+                                <p class="text-sm text-secondary mt-1">{{ activity.description }}</p>
+                            </div>
+                        </div>
+                        {% empty %}
+                        <p class="text-sm text-outline pl-10">No activities recorded for this company yet.</p>
+                        {% endfor %}
+                    </div>
+                </div>
+
             </div>
 
-            <!-- Right Column: Meta info -->
+            <!-- Right Column: Company Details -->
             <div class="col-span-1 xl:col-span-4 space-y-6 min-w-0">
                 <div class="glass-card rounded-2xl p-5 sm:p-6 border border-slate-200/80 bg-white shadow-sm space-y-4">
-                    <h3 class="text-base font-bold text-slate-900 border-b border-slate-100 pb-3">Company Details</h3>
-                    <div class="space-y-4 text-sm">
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <h3 class="text-base font-bold text-slate-900">Company Details</h3>
+                        {% if can_edit_client %}
+                        <button type="button" onclick="openEditClientModal()" class="text-xs font-bold text-brand-600 hover:underline">Edit Details</button>
+                        {% endif %}
+                    </div>
+                    <div class="space-y-3.5 text-sm">
+                        <div>
+                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Primary Contact</p>
+                            <p class="font-medium text-slate-900">{{ primary_lead.name|default:"-" }}</p>
+                        </div>
+                        <div>
+                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Email</p>
+                            <p class="font-medium text-slate-900 break-all">{{ primary_lead.email|default:"-" }}</p>
+                        </div>
+                        <div>
+                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Phone</p>
+                            <p class="font-medium text-slate-900">{{ primary_lead.phone_number|default:"-" }}</p>
+                        </div>
                         {% if primary_lead.location %}
                         <div>
-                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Location</p>
+                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Location</p>
                             <p class="font-medium text-slate-900">{{ primary_lead.location }}</p>
                         </div>
                         {% endif %}
+                        {% if primary_lead.address %}
                         <div>
-                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Total Leads</p>
-                            <p class="font-medium text-slate-900">{{ leads|length }} Leads</p>
+                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Address</p>
+                            <p class="font-medium text-slate-900">{{ primary_lead.address }}</p>
                         </div>
+                        {% endif %}
+                        {% if primary_lead.gstin %}
                         <div>
-                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Amount Paid</p>
-                            <p class="font-medium text-brand-600">₹{{ total_paid|floatformat:2 }}</p>
+                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">GSTIN</p>
+                            <p class="font-medium text-slate-900">{{ primary_lead.gstin }}</p>
+                        </div>
+                        {% endif %}
+                        {% if primary_lead.account_manager %}
+                        <div>
+                            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Account Manager</p>
+                            <p class="font-medium text-slate-900">{{ primary_lead.account_manager.user.get_full_name|default:primary_lead.account_manager.user.username }}</p>
+                        </div>
+                        {% endif %}
+                        <div class="pt-2 border-t border-slate-100 grid grid-cols-2 gap-3">
+                            <div>
+                                <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Total Leads</p>
+                                <p class="font-semibold text-slate-900">{{ leads|length }} Leads</p>
+                            </div>
+                            <div>
+                                <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Amount Paid</p>
+                                <p class="font-semibold text-brand-600">₹{{ total_paid|floatformat:2 }}</p>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -180,29 +370,223 @@
     </div>
 </main>
 
+{% if can_edit_client and primary_lead %}
+<!-- Edit Client & Company Details Modal -->
+<div id="editClientModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+            <h3 class="text-base font-bold text-slate-900">Edit Client &amp; Company Details</h3>
+            <button type="button" onclick="closeEditClientModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
+                <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+        </div>
+        <form id="editClientForm" class="p-6 space-y-4">
+            {% csrf_token %}
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Company Name</label>
+                    <input type="text" name="company" value="{{ company_name }}" required class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Primary Contact Name</label>
+                    <input type="text" name="name" value="{{ primary_lead.name }}" required class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Email</label>
+                    <input type="email" name="email" value="{{ primary_lead.email|default:'' }}" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Phone</label>
+                    <input type="text" name="phone" value="{{ primary_lead.phone_number|default:'' }}" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Client Status</label>
+                    <select name="status" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                        {% for cs in client_statuses %}
+                        <option value="{{ cs.name }}" {% if primary_lead.status == cs.name %}selected{% endif %}>{{ cs.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Account Manager</label>
+                    <select name="account_manager_id" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                        <option value="">-- Unassigned --</option>
+                        {% for am in account_managers %}
+                        <option value="{{ am.id }}" {% if primary_lead.account_manager_id == am.id %}selected{% endif %}>{{ am.user.get_full_name|default:am.user.username }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Location</label>
+                    <input type="text" name="location" value="{{ primary_lead.location|default:'' }}" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Industry</label>
+                    <input type="text" name="industry" value="{{ primary_lead.industry|default:'' }}" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">GSTIN</label>
+                    <input type="text" name="gstin" value="{{ primary_lead.gstin|default:'' }}" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Website</label>
+                    <input type="url" name="website" value="{{ primary_lead.website|default:'' }}" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">Address</label>
+                <textarea name="address" rows="2" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">{{ primary_lead.address|default:'' }}</textarea>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">Notes</label>
+                <textarea name="notes" rows="2" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-brand-500">{{ primary_lead.notes|default:'' }}</textarea>
+            </div>
+            <div id="editClientError" class="hidden text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2"></div>
+            <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button type="button" onclick="closeEditClientModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100">Cancel</button>
+                <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-brand-600 text-white hover:bg-brand-700 shadow-sm">Save Changes</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% if can_delete_client %}
+<!-- Delete Client Confirmation Modal -->
+<div id="deleteClientModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+        <div class="flex items-center gap-3 text-red-600">
+            <div class="w-10 h-10 rounded-full bg-red-50 flex items-center justify-center shrink-0">
+                <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+            </div>
+            <div>
+                <h3 class="text-base font-bold text-slate-900">Delete Client "{{ company_name }}"?</h3>
+                <p class="text-xs text-slate-500">This will permanently remove this client and its {{ leads|length }} associated contact record(s).</p>
+            </div>
+        </div>
+        <div id="deleteClientError" class="hidden text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2"></div>
+        <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeDeleteClientModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100">Cancel</button>
+            <button type="button" onclick="confirmDeleteClient()" class="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 text-white hover:bg-red-700">Confirm Delete</button>
+        </div>
+    </div>
+</div>
+{% endif %}
+
 <script>
+    function getCookie(name) {
+        const v = document.cookie.match('(^|;)\\s*' + name + '\\s*=\\s*([^;]+)');
+        return v ? v.pop() : '';
+    }
+
     function switchTab(e, tabId) {
         if (e) e.preventDefault();
-        
-        // Hide all contents
         document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
-        // Show target content
         const target = document.getElementById(tabId);
-        if (target) {
-            target.classList.remove('hidden');
-        }
+        if (target) target.classList.remove('hidden');
 
-        // Reset all links
-        document.querySelectorAll('nav a').forEach(el => {
+        document.querySelectorAll('#client-profile-tabs a').forEach(el => {
             el.classList.remove('border-primary', 'text-primary', 'active-tab-link');
             el.classList.add('border-transparent', 'text-secondary');
         });
-        
-        // Highlight active link
         if (e && e.currentTarget) {
             e.currentTarget.classList.remove('border-transparent', 'text-secondary');
             e.currentTarget.classList.add('border-primary', 'text-primary', 'active-tab-link');
         }
+    }
+
+    function openEditClientModal() {
+        const m = document.getElementById('editClientModal');
+        if (m) m.classList.remove('hidden');
+    }
+    function closeEditClientModal() {
+        const m = document.getElementById('editClientModal');
+        if (m) m.classList.add('hidden');
+    }
+    function openDeleteClientModal() {
+        const m = document.getElementById('deleteClientModal');
+        if (m) m.classList.remove('hidden');
+    }
+    function closeDeleteClientModal() {
+        const m = document.getElementById('deleteClientModal');
+        if (m) m.classList.add('hidden');
+    }
+
+    const editForm = document.getElementById('editClientForm');
+    if (editForm) {
+        editForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            const errBox = document.getElementById('editClientError');
+            errBox.classList.add('hidden');
+            fetch("{% if primary_lead %}{% url 'edit_client_ajax' primary_lead.id %}{% endif %}", {
+                method: 'POST',
+                headers: {
+                    'X-CSRFToken': getCookie('csrftoken'),
+                    'X-Requested-With': 'XMLHttpRequest'
+                },
+                body: new FormData(editForm)
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    window.location.href = data.redirect_url || window.location.href;
+                } else {
+                    errBox.textContent = data.error || 'Failed to update client.';
+                    errBox.classList.remove('hidden');
+                }
+            })
+            .catch(() => {
+                errBox.textContent = 'Network error while saving client details.';
+                errBox.classList.remove('hidden');
+            });
+        });
+    }
+
+    function confirmDeleteClient() {
+        const errBox = document.getElementById('deleteClientError');
+        errBox.classList.add('hidden');
+        const fd = new FormData();
+        fd.append('company_name', "{{ company_name|escapejs }}");
+        fetch("{% url 'delete_client_company' %}", {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken'),
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: fd
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                window.location.href = "{% url 'clients' %}";
+            } else {
+                errBox.textContent = data.error || 'Failed to delete client.';
+                errBox.classList.remove('hidden');
+            }
+        })
+        .catch(() => {
+            errBox.textContent = 'Network error while deleting client.';
+            errBox.classList.remove('hidden');
+        });
+    }
+
+    function deleteContactRecord(leadId, leadName) {
+        if (!confirm(`Delete contact "${leadName}"? This cannot be undone.`)) return;
+        fetch(`/leads/${leadId}/delete/`, {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken'),
+                'X-Requested-With': 'XMLHttpRequest'
+            }
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                window.location.reload();
+            } else {
+                alert(data.error || 'Failed to delete contact.');
+            }
+        });
     }
 </script>
 {% endblock %}

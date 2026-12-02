@@ -18,10 +18,92 @@
         </div>
 
         <div class="flex items-center space-x-3">
+            <a href="{% url 'social_posts' %}" class="flex items-center px-4 py-2 bg-surface-container border border-outline-variant/60 text-on-surface rounded-xl text-xs font-bold shadow-sm hover:bg-surface-variant transition-all">
+                <span class="material-symbols-outlined text-sm mr-1.5 text-primary">post_add</span>
+                Posts Management
+            </a>
             <a href="{% url 'campaign' %}" class="flex items-center px-4 py-2 bg-surface-container border border-outline-variant/60 text-on-surface rounded-xl text-xs font-bold shadow-sm hover:bg-surface-variant transition-all">
                 <span class="material-symbols-outlined text-sm mr-1.5 text-primary">table_rows</span>
                 Meta Ads Manager Report
             </a>
+        </div>
+    </div>
+
+    <!-- Filters Bar -->
+    <form method="get" class="glass-card p-4 rounded-2xl border border-white/50 shadow-sm mb-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+        <div>
+            <label class="block text-[10px] font-bold uppercase text-secondary mb-1">Client</label>
+            <select name="client_id" class="w-full px-3 py-2 text-xs rounded-xl border border-outline-variant/60 bg-white">
+                <option value="">All Clients</option>
+                {% for c in clients %}
+                <option value="{{ c.id }}" {% if filters.client_id == c.id|stringformat:"s" %}selected{% endif %}>{{ c.company|default:c.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label class="block text-[10px] font-bold uppercase text-secondary mb-1">Project</label>
+            <select name="project_id" class="w-full px-3 py-2 text-xs rounded-xl border border-outline-variant/60 bg-white">
+                <option value="">All Projects</option>
+                {% for p in projects %}
+                <option value="{{ p.id }}" {% if filters.project_id == p.id|stringformat:"s" %}selected{% endif %}>{{ p.title }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label class="block text-[10px] font-bold uppercase text-secondary mb-1">Platform</label>
+            <select name="platform" class="w-full px-3 py-2 text-xs rounded-xl border border-outline-variant/60 bg-white">
+                <option value="">All Platforms</option>
+                <option value="Meta Ads" {% if filters.platform == 'Meta Ads' %}selected{% endif %}>Meta Ads</option>
+                <option value="Facebook" {% if filters.platform == 'Facebook' %}selected{% endif %}>Facebook</option>
+                <option value="Instagram" {% if filters.platform == 'Instagram' %}selected{% endif %}>Instagram</option>
+                <option value="Google Ads" {% if filters.platform == 'Google Ads' %}selected{% endif %}>Google Ads</option>
+            </select>
+        </div>
+        <div>
+            <label class="block text-[10px] font-bold uppercase text-secondary mb-1">Status</label>
+            <select name="status" class="w-full px-3 py-2 text-xs rounded-xl border border-outline-variant/60 bg-white">
+                <option value="">All Statuses</option>
+                <option value="Active" {% if filters.status == 'Active' %}selected{% endif %}>Active</option>
+                <option value="Paused" {% if filters.status == 'Paused' %}selected{% endif %}>Paused</option>
+                <option value="Scheduled" {% if filters.status == 'Scheduled' %}selected{% endif %}>Scheduled</option>
+                <option value="Completed" {% if filters.status == 'Completed' %}selected{% endif %}>Completed</option>
+            </select>
+        </div>
+        <div>
+            <label class="block text-[10px] font-bold uppercase text-secondary mb-1">From Date</label>
+            <input type="date" name="date_from" value="{{ filters.date_from }}" class="w-full px-3 py-2 text-xs rounded-xl border border-outline-variant/60 bg-white">
+        </div>
+        <div class="flex gap-2">
+            <button type="submit" class="flex-1 px-4 py-2 rounded-xl bg-primary text-white text-xs font-bold">Filter</button>
+            <a href="{% url 'campaign_dashboard' %}" class="px-3 py-2 rounded-xl border border-outline-variant/60 text-xs font-bold text-secondary bg-white">Reset</a>
+        </div>
+    </form>
+
+    <!-- Agency vs Ad Spend Financial Separation Strip -->
+    <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 mb-6 text-xs">
+        <div class="glass-card p-3.5 rounded-xl border border-white/50">
+            <div class="text-[10px] font-bold text-secondary uppercase">Active Clients</div>
+            <div class="text-lg font-extrabold text-on-surface mt-0.5">{{ clients_with_active_marketing }}</div>
+        </div>
+        <div class="glass-card p-3.5 rounded-xl border border-white/50">
+            <div class="text-[10px] font-bold text-secondary uppercase">Campaigns (A/P/C/S)</div>
+            <div class="text-lg font-extrabold text-on-surface mt-0.5">{{ active_count }}/{{ paused_count }}/{{ completed_count }}/{{ scheduled_count }}</div>
+        </div>
+        <div class="glass-card p-3.5 rounded-xl border border-white/50">
+            <div class="text-[10px] font-bold text-secondary uppercase">Clicks • Avg CPC</div>
+            <div class="text-lg font-extrabold text-on-surface mt-0.5">{{ total_clicks }} • ₹{{ avg_cpc|floatformat:2 }}</div>
+        </div>
+        <div class="glass-card p-3.5 rounded-xl border border-white/50">
+            <div class="text-[10px] font-bold text-secondary uppercase">Agency Mgmt Fee</div>
+            <div class="text-lg font-extrabold text-emerald-600 mt-0.5">₹{{ total_management_fee|floatformat:2 }}</div>
+        </div>
+        <div class="glass-card p-3.5 rounded-xl border border-white/50">
+            <div class="text-[10px] font-bold text-secondary uppercase">Creative Cost</div>
+            <div class="text-lg font-extrabold text-amber-600 mt-0.5">₹{{ total_creative_cost|floatformat:2 }}</div>
+        </div>
+        <div class="glass-card p-3.5 rounded-xl border border-white/50">
+            <div class="text-[10px] font-bold text-secondary uppercase">Source (Meta / Manual)</div>
+            <div class="text-lg font-extrabold text-primary mt-0.5">{{ meta_api_count }} / {{ manual_count }}</div>
         </div>
     </div>
 

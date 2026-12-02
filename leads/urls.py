@@ -8,6 +8,7 @@ urlpatterns = [
     path('leads/import/template/', views.download_lead_template, name='download_lead_template'),
     path('leads/<int:lead_id>/edit/', views.edit_lead, name='edit_lead'),
     path('leads/<int:lead_id>/delete/', views.delete_lead, name='delete_lead'),
+    path('leads/<int:lead_id>/qualify/', views.qualify_lead, name='qualify_lead'),
     path('leads/<int:lead_id>/json/', views.lead_json_view, name='lead_json'),
     path('leads/send-email/', views.send_lead_email, name='send_lead_email'),
     path('pipeline/', views.pipeline_view, name='pipeline'),

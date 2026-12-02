@@ -1309,9 +1309,10 @@
 
 
 <script>
-    let currentType = 'role';
+    let currentType = 'staff';
     let currentId = null;
     let currentRolePrefix = '';
+    let currentRoleName = '';
     let currentCategory = 'All';
     let hasUnsavedChanges = false;
 
@@ -1327,8 +1328,14 @@
     ];
 
     document.addEventListener("DOMContentLoaded", () => {
-        // Automatically select the first available role if available
-        selectFirstTarget();
+        const params = new URLSearchParams(window.location.search);
+        const mode = params.get('mode') === 'role' ? 'role' : 'staff';
+        switchViewMode(mode);
+        const empId = params.get('employee_id');
+        if (empId) {
+            const targetBtn = document.getElementById(`target-staff-${empId}`);
+            if (targetBtn) targetBtn.click();
+        }
     });
 
     function selectFirstTarget() {
@@ -1408,9 +1415,6 @@
             input.focus();
         }
     }
-
-    let currentRolePrefix = '';
-    let currentRoleName = '';
 
     function selectTarget(type, id, displayName, subText) {
         currentType = type;

@@ -22,7 +22,7 @@
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     
     <!-- Lucide Icons CDN -->
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/lucide@latest" defer></script>
 
     <link href="{% static 'css/form_styles.css' %}" rel="stylesheet">
     <link href="{% static 'css/main.css' %}" rel="stylesheet">
@@ -73,7 +73,7 @@
     {% block extra_css %}{% endblock %}
 
     <!-- Chart.js -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
 
     <script id="tailwind-config">
         tailwind.config = {
@@ -675,8 +675,8 @@
                     </a>
                     {% endif %}
                     {% if request.user.profile.has_access_post_management %}
-                    <a class="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors {% if request.resolver_match.url_name == 'post_management' %}text-brand-600 font-bold bg-brand-50/50{% else %}text-slate-500 hover:text-slate-900 hover:bg-slate-100/60{% endif %}"
-                        href="{% url 'post_management' %}">
+                    <a class="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors {% if request.resolver_match.url_name == 'post_management' or request.resolver_match.url_name == 'social_posts' %}text-brand-600 font-bold bg-brand-50/50{% else %}text-slate-500 hover:text-slate-900 hover:bg-slate-100/60{% endif %}"
+                        href="{% url 'social_posts' %}">
                         <span>Posts Management</span>
                     </a>
                     {% endif %}

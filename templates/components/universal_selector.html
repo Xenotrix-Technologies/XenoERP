@@ -1,0 +1,188 @@
+{% comment %}
+Reusable Universal Lead, Client & Project Selector
+Usage:
+{% include 'components/universal_selector.html' with selector_id='inv_selector' mode='client_project' lead_input_name='lead_id' project_input_name='project_id' %}
+{% endcomment %}
+<div class="universal-selector-wrapper space-y-3" id="{{ selector_id|default:'universal_selector' }}_root"
+     data-mode="{{ mode|default:'client_project' }}">
+    <input type="hidden" name="{{ lead_input_name|default:'lead_id' }}" id="{{ selector_id|default:'universal_selector' }}_lead_id" value="{{ selected_lead_id|default:'' }}">
+    <input type="hidden" name="{{ project_input_name|default:'project_id' }}" id="{{ selector_id|default:'universal_selector' }}_project_id" value="{{ selected_project_id|default:'' }}">
+
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <label class="block text-xs font-bold uppercase tracking-wider text-slate-500">
+            {{ label|default:'Client / Lead & Project Selector' }}
+        </label>
+        <div class="flex items-center gap-1 text-[11px]" id="{{ selector_id|default:'universal_selector' }}_type_pills">
+            {% if mode != 'project_only' %}
+            <button type="button" data-type="client" class="us-type-btn px-2 py-0.5 rounded-md font-semibold bg-brand-50 text-brand-600 border border-brand-200">Clients</button>
+            {% if mode == 'lead_or_client' or mode == 'all' %}
+            <button type="button" data-type="lead" class="us-type-btn px-2 py-0.5 rounded-md font-semibold text-slate-500 hover:bg-slate-100 border border-slate-200">Leads</button>
+            <button type="button" data-type="client_lead" class="us-type-btn px-2 py-0.5 rounded-md font-semibold text-slate-500 hover:bg-slate-100 border border-slate-200">All Accounts</button>
+            {% endif %}
+            {% endif %}
+            {% if mode == 'project_only' or mode == 'all' %}
+            <button type="button" data-type="project" class="us-type-btn px-2 py-0.5 rounded-md font-semibold text-slate-500 hover:bg-slate-100 border border-slate-200">Projects</button>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="relative">
+        <input type="text"
+               id="{{ selector_id|default:'universal_selector' }}_search"
+               value="{{ selected_lead_label|default:'' }}"
+               placeholder="{{ placeholder|default:'Search client or lead by name, company, email or phone...' }}"
+               autocomplete="off"
+               class="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+        <div id="{{ selector_id|default:'universal_selector' }}_dropdown"
+             class="hidden absolute z-50 mt-1 w-full bg-white border border-slate-200 rounded-xl shadow-xl max-h-72 overflow-y-auto divide-y divide-slate-100">
+        </div>
+    </div>
+
+    <div id="{{ selector_id|default:'universal_selector' }}_selected_card"
+         class="{% if not selected_lead_id %}hidden{% endif %} flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+        <div class="min-w-0">
+            <div class="font-bold text-slate-800 truncate" id="{{ selector_id|default:'universal_selector' }}_selected_title">{{ selected_lead_label|default:'' }}</div>
+            <div class="text-slate-500 truncate" id="{{ selector_id|default:'universal_selector' }}_selected_meta">{{ selected_lead_meta|default:'' }}</div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+            <a id="{{ selector_id|default:'universal_selector' }}_open_link" href="{% if selected_lead_id %}/clients/contact/{{ selected_lead_id }}/{% else %}#{% endif %}" target="_blank"
+               class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-brand-600 font-semibold hover:bg-brand-50">Open</a>
+            <button type="button" id="{{ selector_id|default:'universal_selector' }}_clear_btn"
+                    class="px-2 py-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 font-semibold">Clear</button>
+        </div>
+    </div>
+
+    {% if mode != 'project_only' %}
+    <div id="{{ selector_id|default:'universal_selector' }}_project_wrap">
+        <label class="block text-xs font-semibold text-slate-500 mb-1">Associated Project (Optional)</label>
+        <select id="{{ selector_id|default:'universal_selector' }}_project_select"
+                class="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500">
+            <option value="">-- No specific project --</option>
+            {% if selected_project_id %}
+            <option value="{{ selected_project_id }}" selected>{{ selected_project_label }}</option>
+            {% endif %}
+        </select>
+    </div>
+    {% endif %}
+</div>
+
+<script>
+(function() {
+    const sid = "{{ selector_id|default:'universal_selector' }}";
+    const root = document.getElementById(sid + "_root");
+    if (!root || root.dataset.initialized === "1") return;
+    root.dataset.initialized = "1";
+
+    const mode = root.dataset.mode || "client_project";
+    const searchInput = document.getElementById(sid + "_search");
+    const dropdown = document.getElementById(sid + "_dropdown");
+    const leadIdInput = document.getElementById(sid + "_lead_id");
+    const projectIdInput = document.getElementById(sid + "_project_id");
+    const selectedCard = document.getElementById(sid + "_selected_card");
+    const selectedTitle = document.getElementById(sid + "_selected_title");
+    const selectedMeta = document.getElementById(sid + "_selected_meta");
+    const openLink = document.getElementById(sid + "_open_link");
+    const clearBtn = document.getElementById(sid + "_clear_btn");
+    const projectSelect = document.getElementById(sid + "_project_select");
+    const typeBtns = root.querySelectorAll(".us-type-btn");
+
+    let activeType = mode === "project_only" ? "project" : (mode === "lead_or_client" ? "client_lead" : "client");
+    let timer = null;
+
+    typeBtns.forEach(btn => {
+        btn.addEventListener("click", () => {
+            activeType = btn.dataset.type;
+            typeBtns.forEach(b => {
+                b.className = b === btn
+                    ? "us-type-btn px-2 py-0.5 rounded-md font-semibold bg-brand-50 text-brand-600 border border-brand-200"
+                    : "us-type-btn px-2 py-0.5 rounded-md font-semibold text-slate-500 hover:bg-slate-100 border border-slate-200";
+            });
+            runSearch();
+        });
+    });
+
+    function runSearch() {
+        const q = searchInput.value.trim();
+        fetch(`/api/universal-selector/search/?q=${encodeURIComponent(q)}&type=${encodeURIComponent(activeType)}`)
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) return;
+                dropdown.innerHTML = "";
+                if (!data.results.length) {
+                    dropdown.innerHTML = `<div class="p-3 text-xs text-slate-400 text-center">No matching records found.</div>`;
+                } else {
+                    data.results.forEach(item => {
+                        const row = document.createElement("button");
+                        row.type = "button";
+                        row.className = "w-full text-left px-3.5 py-2.5 hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors";
+                        row.innerHTML = `
+                            <div class="min-w-0">
+                                <div class="text-xs font-bold text-slate-800 truncate">${item.title}</div>
+                                <div class="text-[11px] text-slate-500 truncate">${item.subtitle || ''}</div>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 uppercase">${item.record_type}</span>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-brand-50 text-brand-600">${item.status}</span>
+                            </div>
+                        `;
+                        row.addEventListener("click", () => selectRecord(item));
+                        dropdown.appendChild(row);
+                    });
+                }
+                dropdown.classList.remove("hidden");
+            });
+    }
+
+    function selectRecord(item) {
+        dropdown.classList.add("hidden");
+        if (item.record_type === "project") {
+            projectIdInput.value = item.id;
+            if (item.client_id) leadIdInput.value = item.client_id;
+        } else {
+            leadIdInput.value = item.id;
+            projectIdInput.value = "";
+            if (projectSelect) {
+                projectSelect.innerHTML = `<option value="">-- No specific project --</option>`;
+                (item.projects || []).forEach(p => {
+                    const opt = document.createElement("option");
+                    opt.value = p.id;
+                    opt.textContent = `${p.title} (${p.status})`;
+                    projectSelect.appendChild(opt);
+                });
+            }
+        }
+        searchInput.value = item.title;
+        selectedTitle.textContent = item.title;
+        selectedMeta.textContent = item.relationship_label || item.subtitle || item.status;
+        openLink.href = item.url || "#";
+        selectedCard.classList.remove("hidden");
+        root.dispatchEvent(new CustomEvent("universal-selector:selected", { detail: item, bubbles: true }));
+    }
+
+    if (projectSelect) {
+        projectSelect.addEventListener("change", () => {
+            projectIdInput.value = projectSelect.value;
+        });
+    }
+
+    if (clearBtn) {
+        clearBtn.addEventListener("click", () => {
+            leadIdInput.value = "";
+            projectIdInput.value = "";
+            searchInput.value = "";
+            selectedCard.classList.add("hidden");
+            if (projectSelect) projectSelect.innerHTML = `<option value="">-- No specific project --</option>`;
+            root.dispatchEvent(new CustomEvent("universal-selector:cleared", { bubbles: true }));
+        });
+    }
+
+    searchInput.addEventListener("focus", runSearch);
+    searchInput.addEventListener("input", () => {
+        clearTimeout(timer);
+        timer = setTimeout(runSearch, 200);
+    });
+    document.addEventListener("click", (e) => {
+        if (!root.contains(e.target)) dropdown.classList.add("hidden");
+    });
+})();
+</script>

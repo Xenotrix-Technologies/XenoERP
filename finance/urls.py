@@ -41,6 +41,7 @@ urlpatterns = [
     path('finance/invoices/<int:invoice_id>/edit/', invoice_views.invoice_edit, name='invoice_edit'),
     path('finance/invoices/<int:invoice_id>/delete/', invoice_views.invoice_delete, name='invoice_delete'),
     path('finance/invoices/<int:invoice_id>/update-status/', invoice_views.invoice_update_status, name='invoice_update_status'),
+    path('finance/invoices/<int:invoice_id>/record-payment/', invoice_views.invoice_record_payment, name='invoice_record_payment'),
 
     # Quotations & Documents
     path('quotations/', document_views.quotation_list, name='quotations'),
@@ -51,6 +52,9 @@ urlpatterns = [
     path('quotations/<int:quotation_id>/edit/', document_views.quotation_edit, name='quotation_edit'),
     path('quotations/<int:quotation_id>/duplicate/', document_views.quotation_duplicate, name='quotation_duplicate'),
     path('quotations/<int:quotation_id>/status/', document_views.quotation_update_status, name='quotation_update_status'),
+    path('quotations/<int:quotation_id>/revise/', document_views.quotation_create_revision, name='quotation_create_revision'),
+    path('quotations/<int:quotation_id>/send-email/', document_views.quotation_send_email, name='quotation_send_email'),
+    path('quotations/<int:quotation_id>/pdf/', document_views.quotation_pdf_view, name='quotation_pdf'),
     path('quotations/<int:quotation_id>/convert-to-agreement/', document_views.quotation_convert_to_agreement, name='quotation_convert_to_agreement'),
     path('quotations/<int:quotation_id>/delete/', document_views.quotation_delete, name='quotation_delete'),
     path('quotation/view/<str:public_token>/', document_views.public_quotation_view, name='public_quotation_view'),

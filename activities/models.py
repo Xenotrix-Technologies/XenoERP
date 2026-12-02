@@ -26,9 +26,13 @@ class Activity(models.Model):
         ('Task', 'Task'),
         ('Stage Update', 'Stage Update'),
         ('Creation', 'Creation'),
+        ('Qualification', 'Qualification'),
+        ('Conversion', 'Conversion'),
     ]
 
-    lead = models.ForeignKey('leads.Lead', on_delete=models.CASCADE, related_name='activities')
+    lead = models.ForeignKey('leads.Lead', on_delete=models.CASCADE, related_name='activities', null=True, blank=True)
+    project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='project_activities')
+    user = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='activities')
     type = models.CharField(max_length=50, choices=TYPE_CHOICES)
     description = models.TextField()
     timestamp = models.DateTimeField(auto_now_add=True)
@@ -37,7 +41,8 @@ class Activity(models.Model):
         db_table = 'activities'
 
     def __str__(self):
-        return f"{self.type} on {self.lead.name} at {self.timestamp}"
+        target = self.lead.name if self.lead else (self.project.title if self.project else 'System')
+        return f"{self.type} on {target} at {self.timestamp}"
 
 
 class WhatsAppMessage(models.Model):
@@ -76,8 +81,14 @@ class Task(models.Model):
 
     lead = models.ForeignKey('leads.Lead', on_delete=models.CASCADE, related_name='tasks', null=True, blank=True)
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='tasks')
+    category = models.ForeignKey('services.Service', on_delete=models.SET_NULL, null=True, blank=True, related_name='projects')
+    project_manager = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='managed_projects')
+    quotation = models.ForeignKey('finance.Quotation', on_delete=models.SET_NULL, null=True, blank=True, related_name='projects')
+    agreement = models.ForeignKey('projects.Agreement', on_delete=models.SET_NULL, null=True, blank=True, related_name='projects')
     title = models.CharField(max_length=255, default='Project Task')
     description = models.TextField(blank=True, null=True)
+    internal_notes = models.TextField(blank=True, null=True)
+    budget = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     assignees = models.ManyToManyField(UserProfile, blank=True, related_name='assigned_tasks')
     start_date = models.DateField(blank=True, null=True)
     due_date = models.DateField()
@@ -86,6 +97,8 @@ class Task(models.Model):
     progress = models.IntegerField(default=0)
     status = models.ForeignKey('projects.ProjectStatus', on_delete=models.SET_NULL, null=True, blank=True, related_name='tasks')
     completed = models.BooleanField(default=False)
+    completion_override_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='overridden_projects')
+    completion_override_reason = models.TextField(blank=True, null=True)
     is_starred = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -97,14 +110,24 @@ class Task(models.Model):
         return f"{self.title} - {self.description} ({'Completed' if self.completed else 'Pending'})"
 
     @property
+    def has_incomplete_mandatory_deliverables(self):
+        if self.todos.filter(is_mandatory=True, completed=False).exists():
+            return True
+        return False
+
+    @property
     def calculated_progress(self):
+        milestones = list(self.milestones.all())
+        unassigned_todos = self.todos.filter(milestone__isnull=True)
+        if milestones:
+            scores = [m.completion_percentage for m in milestones]
+            for ut in unassigned_todos:
+                scores.append(100 if ut.completed else 0)
+            return int(sum(scores) / len(scores))
         total_t = self.todos.count()
-        total_m = self.milestones.count()
-        total = total_t + total_m
-        if total > 0:
+        if total_t > 0:
             done_t = self.todos.filter(completed=True).count()
-            done_m = self.milestones.filter(completed=True).count()
-            return int(((done_t + done_m) / total) * 100)
+            return int((done_t / total_t) * 100)
         if self.progress is not None and self.progress > 0:
             return self.progress
         return 100 if self.completed else 0
@@ -155,9 +178,35 @@ class TaskTodo(models.Model):
         ('payment_followup', 'Follow-up & Sync'),
     ]
 
+    REVIEW_CHOICES = [
+        ('Pending', 'Pending'),
+        ('In Review', 'In Review'),
+        ('Approved', 'Approved'),
+        ('Changes Requested', 'Changes Requested'),
+    ]
+
+    PRIORITY_CHOICES = [
+        ('High', 'High'),
+        ('Medium', 'Medium'),
+        ('Low', 'Low'),
+    ]
+
     task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name='todos')
+    milestone = models.ForeignKey('TaskMilestone', on_delete=models.SET_NULL, null=True, blank=True, related_name='deliverables')
     title = models.CharField(max_length=255)
+    description = models.TextField(blank=True, null=True)
     category = models.CharField(max_length=50, default='milestone_deliverable', blank=True, null=True)
+    assigned_to = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_deliverables')
+    priority = models.CharField(max_length=20, choices=PRIORITY_CHOICES, default='Medium')
+    start_date = models.DateField(blank=True, null=True)
+    due_date = models.DateField(blank=True, null=True)
+    estimated_hours = models.DecimalField(max_digits=6, decimal_places=2, default=0.00)
+    actual_hours = models.DecimalField(max_digits=6, decimal_places=2, default=0.00)
+    status = models.CharField(max_length=50, default='Pending')
+    is_mandatory = models.BooleanField(default=True)
+    review_status = models.CharField(max_length=50, choices=REVIEW_CHOICES, default='Pending')
+    reviewed_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_deliverables')
+    reviewed_at = models.DateTimeField(blank=True, null=True)
     completed = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -231,17 +280,31 @@ class TaskMilestone(models.Model):
 
     task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name='milestones')
     title = models.CharField(max_length=255)
+    description = models.TextField(blank=True, null=True)
+    sprint_number = models.IntegerField(default=1)
     category = models.CharField(max_length=50, default='milestone_deliverable', blank=True, null=True)
+    start_date = models.DateField(blank=True, null=True)
     due_date = models.DateField()
+    status = models.CharField(max_length=50, default='Pending')
+    assignees = models.ManyToManyField(UserProfile, blank=True, related_name='assigned_milestones')
     completed = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = 'task_milestones'
-        ordering = ['due_date']
+        ordering = ['sprint_number', 'due_date']
 
     def __str__(self):
-        return f"{self.title} - {self.task.title}"
+        return f"Sprint {self.sprint_number:02d}: {self.title} - {self.task.title}"
+
+    @property
+    def completion_percentage(self):
+        delivs = self.deliverables.all()
+        total = delivs.count()
+        if total > 0:
+            done = delivs.filter(completed=True).count()
+            return int((done / total) * 100)
+        return 100 if self.completed else 0
 
     @property
     def category_label(self):

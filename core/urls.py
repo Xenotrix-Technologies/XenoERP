@@ -37,7 +37,8 @@ urlpatterns = [
     path('settings/departments/<int:department_id>/delete/', views.delete_department, name='delete_department'),
     path('settings/departments/assign-staff/', views.assign_staff_to_department, name='assign_staff_to_department'),
 
-    # Notifications
+    # Notifications & Universal Selector
     path('notifications/', views.notifications_view, name='notifications'),
+    path('api/universal-selector/search/', views.universal_selector_search_api, name='universal_selector_search'),
 ]
 

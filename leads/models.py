@@ -75,18 +75,37 @@ class Lead(models.Model):
         ('Lost', 'Lost'),
     ]
 
+    QUALIFICATION_CHOICES = [
+        ('Unqualified', 'Unqualified'),
+        ('Pending Review', 'Pending Review'),
+        ('Qualified', 'Qualified'),
+        ('Disqualified', 'Disqualified'),
+    ]
+
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leads')
     name = models.CharField(max_length=255)
     email = models.EmailField(blank=True, null=True)
     phone_number = models.CharField(max_length=50)
     alt_phone_number = models.CharField(max_length=50, blank=True, null=True)
     company = models.CharField(max_length=255)
+    lead_source = models.CharField(max_length=100, blank=True, null=True)
     score = models.IntegerField(default=50)
     status = models.CharField(max_length=50, default='New')
     stage = models.CharField(max_length=50, choices=STAGE_CHOICES, default='New')
+    qualification_status = models.CharField(max_length=50, choices=QUALIFICATION_CHOICES, default='Unqualified')
+    qualification_notes = models.TextField(blank=True, null=True)
+    qualified_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='qualified_leads')
+    qualified_at = models.DateTimeField(blank=True, null=True)
+    budget_suitable = models.BooleanField(default=False)
+    decision_maker_available = models.BooleanField(default=False)
+    expected_timeline = models.CharField(max_length=100, blank=True, null=True)
+    service_requirement = models.TextField(blank=True, null=True)
+
     value = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
     paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
     owner = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='owned_leads')
+    assigned_to = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_leads')
+    account_manager = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='managed_clients')
     services = models.ManyToManyField('services.Service', blank=True, related_name='leads')
 
     @property
@@ -97,6 +116,22 @@ class Lead(models.Model):
     health_score = models.IntegerField(default=50)
     profile_image_url = models.URLField(max_length=1000, blank=True, null=True)
     location = models.CharField(max_length=255, blank=True, null=True)
+    address = models.TextField(blank=True, null=True)
+    gstin = models.CharField(max_length=50, blank=True, null=True)
+    industry = models.CharField(max_length=100, blank=True, null=True)
+    website = models.URLField(max_length=500, blank=True, null=True)
+    client_category = models.CharField(max_length=100, blank=True, null=True)
+    billing_type = models.CharField(
+        max_length=20,
+        choices=[
+            ('auto', 'Auto (From Service / Agreement)'),
+            ('monthly', 'Monthly Retainer'),
+            ('one_time', 'One-Time Payment'),
+            ('milestone', 'Milestone-Based'),
+            ('yearly', 'Yearly / Annual'),
+        ],
+        default='auto'
+    )
     date_time = models.DateTimeField(default=timezone.now, blank=True, null=True)
     last_followup_date_time = models.DateTimeField(blank=True, null=True)
     followup_wanted_date_time = models.DateTimeField(blank=True, null=True)
@@ -105,13 +140,15 @@ class Lead(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     notes = models.TextField(blank=True, null=True)
     is_client = models.BooleanField(default=False)
+    converted_at = models.DateTimeField(blank=True, null=True)
+    converted_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='converted_leads')
 
     class Meta:
         db_table = 'leads'
 
     def save(self, *args, **kwargs):
-        if self.status == 'Qualified':
-            self.is_client = True
+        if self.status == 'Qualified' and self.qualification_status == 'Unqualified':
+            self.qualification_status = 'Qualified'
         super().save(*args, **kwargs)
 
     @property
@@ -157,3 +194,22 @@ class Lead(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.company})"
+
+
+class ClientContact(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='client_contacts')
+    client = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='contacts')
+    name = models.CharField(max_length=255)
+    role_title = models.CharField(max_length=100, blank=True, null=True)
+    email = models.EmailField(blank=True, null=True)
+    phone = models.CharField(max_length=50, blank=True, null=True)
+    is_primary = models.BooleanField(default=False)
+    notes = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'client_contacts'
+        ordering = ['-is_primary', 'name']
+
+    def __str__(self):
+        return f"{self.name} ({self.client.company or self.client.name})"

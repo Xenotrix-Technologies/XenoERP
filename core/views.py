@@ -590,8 +590,12 @@ def assign_staff_to_department(request):
 @login_required
 def settings_dashboard_view(request):
     """Central ERP settings & system control hub view."""
-    org = request.user.profile.organization if hasattr(request.user, 'profile') else None
-    
+    profile = getattr(request.user, 'profile', None)
+    if not request.user.is_superuser and not (profile and profile.has_any_settings_access):
+        messages.error(request, 'You do not have permission to access System Settings.')
+        return redirect('dashboard')
+    org = profile.organization if profile else None
+
     total_staff = UserProfile.objects.filter(organization=org).count() if org else 0
     total_roles = StaffRole.objects.filter(organization=org).count() if org else 0
     total_departments = Department.objects.filter(organization=org).count() if org else 0
@@ -615,6 +619,16 @@ def settings_dashboard_view(request):
     except Exception:
         pass
 
+    from django.db import connection
+    from .models import AuditLog
+    try:
+        connection.ensure_connection()
+        db_status = 'Operational'
+    except Exception:
+        db_status = 'Degraded'
+
+    audit_logs = AuditLog.objects.filter(organization=org).select_related('user')[:15] if org else []
+
     context = {
         'org': org,
         'total_staff': total_staff,
@@ -623,8 +637,9 @@ def settings_dashboard_view(request):
         'total_services': total_services,
         'total_leads': total_leads,
         'total_content_items': total_content_items,
+        'audit_logs': audit_logs,
         'system_version': 'v2.4 Enterprise ERP',
-        'db_status': 'Operational',
+        'db_status': db_status,
     }
     return render(request, 'settings_dashboard.html', context)
 
@@ -666,6 +681,8 @@ def role_permissions_view(request):
 
                 role_obj.permissions_json = json.dumps(normalized_perms)
                 role_obj.save()
+                from core.utils import log_audit_event
+                log_audit_event(request, 'UPDATE_ROLE_PERMISSIONS', 'core', role_obj, f"Updated permissions for role '{role_obj.name}'")
                 return JsonResponse({'success': True, 'message': f"Permissions for role '{role_obj.name}' updated successfully."})
             
             elif target_type == 'staff' and target_id:
@@ -684,6 +701,8 @@ def role_permissions_view(request):
 
                 staff_obj.custom_permissions_json = json.dumps(normalized_perms)
                 staff_obj.save()
+                from core.utils import log_audit_event
+                log_audit_event(request, 'UPDATE_EMPLOYEE_PERMISSIONS', 'core', staff_obj, f"Updated custom permissions for '{staff_obj.user.username}'")
                 return JsonResponse({'success': True, 'message': f"Permissions for '{staff_obj.user.username}' updated successfully."})
 
             return JsonResponse({'success': False, 'error': 'Missing type or id.'})
@@ -910,4 +929,103 @@ def csrf_failure(request, reason=""):
         'host': host,
         'origin': origin,
     }, status=403)
+
+
+@login_required
+def universal_selector_search_api(request):
+    """
+    Universal Lead, Client & Project Selector search API.
+    Supports filtering by record_type (all, client, lead, project), query (q), and client_id.
+    """
+    from leads.models import Lead
+    from activities.models import Task
+    from django.db.models import Q
+
+    profile = getattr(request.user, 'profile', None)
+    if not profile or not profile.organization:
+        return JsonResponse({'success': False, 'error': 'Organization not found.'}, status=403)
+
+    org = profile.organization
+    q = request.GET.get('q', '').strip()
+    record_type = request.GET.get('type', 'all').strip().lower()
+    client_id = request.GET.get('client_id', '').strip()
+
+    results = []
+
+    if record_type in ('all', 'client', 'lead', 'client_lead'):
+        leads_qs = Lead.objects.filter(organization=org)
+        if record_type == 'client':
+            leads_qs = leads_qs.filter(is_client=True)
+        elif record_type == 'lead':
+            leads_qs = leads_qs.filter(is_client=False)
+
+        if q:
+            leads_qs = leads_qs.filter(
+                Q(name__icontains=q) |
+                Q(company__icontains=q) |
+                Q(email__icontains=q) |
+                Q(phone_number__icontains=q)
+            )
+        leads_qs = leads_qs.order_by('-is_client', '-updated_at')[:20]
+
+        for item in leads_qs:
+            item_projects = [
+                {
+                    'id': p.id,
+                    'title': p.title,
+                    'status': p.status.name if p.status else ('Completed' if p.completed else 'In Progress'),
+                }
+                for p in Task.objects.filter(lead=item).select_related('status').order_by('-created_at')[:15]
+            ]
+            rec_kind = 'client' if item.is_client else 'lead'
+            results.append({
+                'id': item.id,
+                'record_type': rec_kind,
+                'title': item.company or item.name,
+                'subtitle': f"{item.name} • {item.email or item.phone_number or ''}".strip(' •'),
+                'name': item.name,
+                'company': item.company or item.name,
+                'email': item.email or '',
+                'phone': item.phone_number or '',
+                'address': item.address or item.location or '',
+                'gstin': item.gstin or '',
+                'status': item.status or 'New',
+                'qualification_status': item.qualification_status,
+                'relationship_label': f"{'Client' if item.is_client else 'Lead'} • {len(item_projects)} project(s)",
+                'url': f"/clients/contact/{item.id}/" if item.is_client else f"/leads/{item.id}/",
+                'projects': item_projects,
+            })
+
+    if record_type in ('all', 'project'):
+        proj_qs = Task.objects.filter(Q(organization=org) | Q(lead__organization=org)).select_related('lead', 'status')
+        if client_id and client_id.isdigit():
+            proj_qs = proj_qs.filter(lead_id=int(client_id))
+        if q:
+            proj_qs = proj_qs.filter(
+                Q(title__icontains=q) |
+                Q(lead__name__icontains=q) |
+                Q(lead__company__icontains=q)
+            )
+        proj_qs = proj_qs.order_by('-created_at')[:20]
+        for p in proj_qs:
+            client_label = (p.lead.company or p.lead.name) if p.lead else 'In-house Project'
+            results.append({
+                'id': p.id,
+                'record_type': 'project',
+                'title': p.title,
+                'subtitle': f"Client: {client_label}",
+                'client_id': p.lead_id,
+                'client_name': client_label,
+                'status': p.status.name if p.status else ('Completed' if p.completed else 'In Progress'),
+                'relationship_label': f"Project → {client_label}",
+                'url': f"/projects/?q={p.title}",
+            })
+
+    return JsonResponse({
+        'success': True,
+        'results': results,
+        'can_create_lead': request.user.is_superuser or profile.check_edit_permission('leads'),
+        'can_create_client': request.user.is_superuser or profile.check_edit_permission('clients'),
+    })
+
 

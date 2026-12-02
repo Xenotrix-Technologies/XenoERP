@@ -20,11 +20,15 @@ from services.models import Service
 # ── Task Views ───────────────────────────────────────────────────────────────
 
 @login_required
+@page_permission_required('projects')
 def add_task(request):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('projects'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         lead_id = request.POST.get('lead_id')
         title = request.POST.get('title', 'Project Task')
         desc = request.POST.get('description', '')
+        internal_notes = request.POST.get('internal_notes', '')
         start_date = request.POST.get('start_date') or None
         due_date = request.POST.get('due_date')
         if not due_date:
@@ -50,11 +54,45 @@ def add_task(request):
                 except Exception:
                     pass
 
+            category_obj = None
+            cat_id = request.POST.get('category_id')
+            if cat_id:
+                category_obj = Service.objects.filter(id=cat_id, organization=org).first()
+
+            pm_obj = None
+            pm_id = request.POST.get('project_manager_id')
+            if pm_id:
+                pm_obj = UserProfile.objects.filter(id=pm_id, organization=org).first()
+
+            quotation_obj = None
+            quot_id = request.POST.get('quotation_id')
+            if quot_id:
+                from finance.models import Quotation
+                quotation_obj = Quotation.objects.filter(id=quot_id, organization=org).first()
+
+            agreement_obj = None
+            agr_id = request.POST.get('agreement_id')
+            if agr_id:
+                from projects.models import Agreement
+                agreement_obj = Agreement.objects.filter(id=agr_id, organization=org).first()
+
+            budget_val = request.POST.get('budget', '0') or '0'
+            try:
+                budget = float(budget_val)
+            except (ValueError, TypeError):
+                budget = 0.0
+
             task = Task.objects.create(
                 lead=lead,
                 organization=org,
+                category=category_obj,
+                project_manager=pm_obj or request.user.profile,
+                quotation=quotation_obj,
+                agreement=agreement_obj,
                 title=title,
                 description=desc,
+                internal_notes=internal_notes,
+                budget=budget,
                 start_date=start_date,
                 due_date=due_date,
                 priority=priority,
@@ -104,8 +142,11 @@ def add_task(request):
     return JsonResponse({'success': False, 'error': 'Invalid request.'})
 
 @login_required
+@page_permission_required('projects')
 def edit_task(request, task_id):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('projects'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
         task = get_object_or_404(Task, id=task_id)
         if (task.lead and task.lead.organization != org) or (not task.lead and task.organization != org):
@@ -114,6 +155,28 @@ def edit_task(request, task_id):
         try:
             task.title = request.POST.get('title', 'Project Task')
             task.description = request.POST.get('description', '')
+            if 'internal_notes' in request.POST:
+                task.internal_notes = request.POST.get('internal_notes', '')
+            if 'budget' in request.POST and request.POST.get('budget') != '':
+                try:
+                    task.budget = float(request.POST.get('budget'))
+                except (ValueError, TypeError):
+                    pass
+            if 'category_id' in request.POST:
+                cid = request.POST.get('category_id')
+                task.category = Service.objects.filter(id=cid, organization=org).first() if cid else None
+            if 'project_manager_id' in request.POST:
+                pmid = request.POST.get('project_manager_id')
+                task.project_manager = UserProfile.objects.filter(id=pmid, organization=org).first() if pmid else None
+            if 'quotation_id' in request.POST:
+                qid = request.POST.get('quotation_id')
+                from finance.models import Quotation
+                task.quotation = Quotation.objects.filter(id=qid, organization=org).first() if qid else None
+            if 'agreement_id' in request.POST:
+                aid = request.POST.get('agreement_id')
+                from projects.models import Agreement
+                task.agreement = Agreement.objects.filter(id=aid, organization=org).first() if aid else None
+
             task.priority = request.POST.get('priority', 'Medium')
             if request.POST.get('risk_level'):
                 task.risk_level = request.POST.get('risk_level')
@@ -122,17 +185,34 @@ def edit_task(request, task_id):
                     task.progress = int(request.POST.get('progress'))
                 except ValueError:
                     pass
-            task.completed = request.POST.get('completed') == 'true' or request.POST.get('completed') == 'on'
+            wants_completed = request.POST.get('completed') == 'true' or request.POST.get('completed') == 'on'
 
             status_id = request.POST.get('status_id')
             if status_id:
                 try:
                     from projects.models import ProjectStatus
                     task.status = ProjectStatus.objects.get(id=status_id, organization=org)
+                    if task.status and task.status.name.strip().lower() == 'completed':
+                        wants_completed = True
                 except Exception:
                     pass
             elif status_id == "":
                 task.status = None
+
+            if wants_completed and task.has_incomplete_mandatory_deliverables:
+                override = request.POST.get('override') == 'true'
+                role_lower = (request.user.profile.role or '').lower()
+                can_override = request.user.is_superuser or any(r in role_lower for r in ['admin', 'manager', 'project manager'])
+                if not (override and can_override):
+                    err = 'Cannot mark project completed while mandatory sprint deliverables remain incomplete.'
+                    if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+                        return JsonResponse({'success': False, 'requires_override': can_override, 'error': err}, status=400)
+                    messages.error(request, err)
+                    return redirect('projects')
+                task.completion_override_by = request.user.profile
+                task.completion_override_reason = request.POST.get('override_reason', 'Authorized override')
+
+            task.completed = wants_completed
 
             start_date_val = request.POST.get('start_date')
             task.start_date = start_date_val if start_date_val else None
@@ -145,12 +225,11 @@ def edit_task(request, task_id):
             if lead_id and lead_id != 'inhouse':
                 try:
                     task.lead = Lead.objects.get(id=int(lead_id), organization=org)
-                    task.organization = None
                 except (ValueError, Lead.DoesNotExist):
                     pass
             elif lead_id == 'inhouse':
                 task.lead = None
-                task.organization = org
+            task.organization = org
 
             assignee_ids = request.POST.getlist('assignees')
             if assignee_ids:
@@ -248,8 +327,11 @@ def task_details_json(request, task_id):
     })
 
 @login_required
+@page_permission_required('projects')
 def add_task_todo(request, task_id):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('projects'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
         task = get_object_or_404(Task, id=task_id)
         if (task.lead and task.lead.organization != org) or (not task.lead and task.organization != org):
@@ -259,29 +341,69 @@ def add_task_todo(request, task_id):
         if not title:
             return JsonResponse({'success': False, 'error': 'Title is required.'})
 
-        todo = TaskTodo.objects.create(task=task, title=title)
+        milestone_obj = None
+        milestone_id = request.POST.get('milestone_id')
+        if milestone_id:
+            milestone_obj = TaskMilestone.objects.filter(id=milestone_id, task=task).first()
+
+        assigned_to = None
+        assigned_to_id = request.POST.get('assigned_to_id')
+        if assigned_to_id:
+            assigned_to = UserProfile.objects.filter(id=assigned_to_id, organization=org).first()
+
+        est_hours = request.POST.get('estimated_hours') or 0
+        try:
+            est_hours = float(est_hours)
+        except (ValueError, TypeError):
+            est_hours = 0.0
+
+        todo = TaskTodo.objects.create(
+            task=task,
+            milestone=milestone_obj,
+            title=title,
+            description=request.POST.get('description', '').strip() or None,
+            category=request.POST.get('category', 'milestone_deliverable').strip() or 'milestone_deliverable',
+            assigned_to=assigned_to,
+            priority=request.POST.get('priority', 'Medium') or 'Medium',
+            start_date=request.POST.get('start_date') or None,
+            due_date=request.POST.get('due_date') or None,
+            estimated_hours=est_hours,
+            is_mandatory=(request.POST.get('is_mandatory', 'true').lower() in ['true', '1', 'on', 'yes']),
+            status=request.POST.get('status', 'Pending') or 'Pending',
+        )
 
         if task.lead:
             Activity.objects.create(
                 lead=task.lead,
+                project=task,
+                user=request.user.profile,
                 type='Task',
-                description=f"Added todo item '{title}' to task '{task.title}'"
+                description=f"Added deliverable '{title}' to project '{task.title}'"
             )
+
+        calc_prog = task.calculated_progress
+        task.progress = calc_prog
+        task.save(update_fields=['progress'])
 
         return JsonResponse({
             'success': True,
             'todo': {
                 'id': todo.id,
                 'title': todo.title,
+                'milestone_id': todo.milestone_id,
+                'priority': todo.priority,
+                'status': todo.status,
+                'is_mandatory': todo.is_mandatory,
                 'completed': todo.completed
             },
-            'progress': task.calculated_progress,
+            'progress': calc_prog,
             'total_todos': task.todos.count(),
             'completed_todos': task.todos.filter(completed=True).count()
         })
     return JsonResponse({'success': False, 'error': 'Invalid method.'})
 
 @login_required
+@page_permission_required('projects')
 def toggle_task_todo(request, todo_id):
     if request.method == 'POST':
         org = request.user.profile.organization
@@ -291,11 +413,19 @@ def toggle_task_todo(request, todo_id):
             return JsonResponse({'success': False, 'error': 'Access denied.'}, status=403)
 
         todo.completed = not todo.completed
+        todo.status = 'Completed' if todo.completed else 'In Progress'
         todo.save()
+
+        if todo.milestone:
+            m = todo.milestone
+            m_pct = m.completion_percentage
+            m.completed = (m_pct == 100)
+            m.status = 'Completed' if m.completed else 'In Progress'
+            m.save(update_fields=['completed', 'status'])
 
         calc_prog = task.calculated_progress
         task.progress = calc_prog
-        if calc_prog == 100 and not task.completed:
+        if calc_prog == 100 and not task.completed and not task.has_incomplete_mandatory_deliverables:
             task.completed = True
         elif calc_prog < 100 and task.completed:
             task.completed = False
@@ -309,6 +439,61 @@ def toggle_task_todo(request, todo_id):
             'deliverables_total': task.deliverables_total
         })
     return JsonResponse({'success': False, 'error': 'Invalid method.'})
+
+
+@login_required
+@page_permission_required('projects')
+def review_task_todo(request, todo_id):
+    """Review and approve/request changes on a sprint deliverable."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=405)
+    org = request.user.profile.organization
+    todo = get_object_or_404(TaskTodo, id=todo_id)
+    task = todo.task
+    if (task.lead and task.lead.organization != org) or (not task.lead and task.organization != org):
+        return JsonResponse({'success': False, 'error': 'Access denied.'}, status=403)
+
+    review_status = request.POST.get('review_status', 'Approved').strip()
+    if review_status not in ['Pending', 'In Review', 'Approved', 'Changes Requested']:
+        return JsonResponse({'success': False, 'error': 'Invalid review status.'}, status=400)
+
+    todo.review_status = review_status
+    todo.reviewed_by = request.user.profile
+    todo.reviewed_at = timezone.now()
+    if review_status == 'Approved':
+        todo.completed = True
+        todo.status = 'Approved'
+    elif review_status == 'Changes Requested':
+        todo.completed = False
+        todo.status = 'In Progress'
+    todo.save()
+
+    if todo.milestone:
+        m = todo.milestone
+        m.completed = (m.completion_percentage == 100)
+        m.status = 'Completed' if m.completed else 'In Progress'
+        m.save(update_fields=['completed', 'status'])
+
+    calc_prog = task.calculated_progress
+    task.progress = calc_prog
+    task.save(update_fields=['progress'])
+
+    Activity.objects.create(
+        lead=task.lead,
+        project=task,
+        user=request.user.profile,
+        type='Task',
+        description=f"Deliverable '{todo.title}' marked {review_status} by {request.user.get_full_name() or request.user.username}."
+    )
+    from core.utils import log_audit_event
+    log_audit_event(request, f'REVIEW_DELIVERABLE_{review_status.upper().replace(" ", "_")}', 'projects', todo, f"Project: {task.title}")
+
+    return JsonResponse({
+        'success': True,
+        'review_status': todo.review_status,
+        'completed': todo.completed,
+        'progress': calc_prog
+    })
 
 @login_required
 def edit_task_todo(request, todo_id):
@@ -352,10 +537,15 @@ def delete_task_todo(request, todo_id):
         if (task.lead and task.lead.organization != org) or (not task.lead and task.organization != org):
             return JsonResponse({'success': False, 'error': 'Access denied.'}, status=403)
 
+        milestone = todo.milestone
         todo.delete()
+        if milestone:
+            milestone.completed = (milestone.completion_percentage == 100)
+            milestone.status = 'Completed' if milestone.completed else 'In Progress'
+            milestone.save(update_fields=['completed', 'status'])
         calc_prog = task.calculated_progress
         task.progress = calc_prog
-        if calc_prog == 100 and not task.completed:
+        if calc_prog == 100 and not task.completed and not task.has_incomplete_mandatory_deliverables:
             task.completed = True
         elif calc_prog < 100 and task.completed:
             task.completed = False
@@ -471,8 +661,11 @@ def add_task_comment(request, task_id):
     return JsonResponse({'success': False, 'error': 'Invalid request method.'})
 
 @login_required
+@page_permission_required('projects')
 def move_task_status(request, task_id):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('projects'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
         task = get_object_or_404(Task, id=task_id)
         if (task.lead and task.lead.organization != org) or (not task.lead and task.organization != org):
@@ -482,31 +675,64 @@ def move_task_status(request, task_id):
         if not status_val:
             return JsonResponse({'success': False, 'error': 'No status provided.'})
 
-        if status_val in ['Completed', 'complete', 'complete_toggle']:
-            task.completed = True
-            try:
-                from projects.models import ProjectStatus
-                comp_status = ProjectStatus.objects.filter(organization=org, name__iexact='Completed').first()
-                if comp_status:
-                    task.status = comp_status
-            except Exception:
-                pass
-        else:
-            status_obj = None
-            try:
-                from projects.models import ProjectStatus
-                if str(status_val).isdigit():
-                    status_obj = ProjectStatus.objects.filter(id=int(status_val), organization=org).first()
-                if not status_obj:
-                    status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=status_val).first()
-            except Exception:
-                pass
+        target_completed = False
+        target_status_obj = None
+        from projects.models import ProjectStatus
+        norm_val = str(status_val).strip().lower()
 
-            if status_obj:
-                task.status = status_obj
-                task.completed = (status_obj.name.lower() == 'completed')
+        if norm_val in ['completed', 'complete', 'complete_toggle']:
+            target_completed = True
+            target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact='Completed').first()
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='Completed', color='#10b981', position=5)
+        elif norm_val in ['backlog', 'todo', 'not started', 'planning']:
+            target_completed = False
+            for cand in [status_val.strip(), 'Not Started', 'Planning', 'Backlog', 'Todo']:
+                target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=cand).first()
+                if target_status_obj:
+                    break
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='Not Started', color='#94a3b8', position=0)
+        elif norm_val in ['review', 'under review', 'review & qa']:
+            target_completed = False
+            for cand in [status_val.strip(), 'Under Review', 'Review']:
+                target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=cand).first()
+                if target_status_obj:
+                    break
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='Under Review', color='#8b5cf6', position=4)
+        else:
+            if str(status_val).isdigit():
+                target_status_obj = ProjectStatus.objects.filter(id=int(status_val), organization=org).first()
+            if not target_status_obj:
+                target_status_obj = ProjectStatus.objects.filter(organization=org, name__iexact=status_val.strip()).first()
+            if not target_status_obj and norm_val == 'in progress':
+                target_status_obj = ProjectStatus.objects.create(organization=org, name='In Progress', color='#f59e0b', position=2)
+            if target_status_obj:
+                target_completed = (target_status_obj.name.strip().lower() == 'completed')
             else:
-                task.completed = (str(status_val).lower() == 'completed')
+                target_completed = (norm_val == 'completed')
+
+        if target_completed and task.has_incomplete_mandatory_deliverables:
+            override = request.POST.get('override') == 'true'
+            role_lower = (request.user.profile.role or '').lower()
+            can_override = request.user.is_superuser or any(r in role_lower for r in ['admin', 'manager', 'project manager'])
+            if not (override and can_override):
+                return JsonResponse({
+                    'success': False,
+                    'requires_override': can_override,
+                    'error': 'Cannot complete project while mandatory sprint deliverables remain incomplete.'
+                }, status=400)
+            task.completion_override_by = request.user.profile
+            task.completion_override_reason = request.POST.get('override_reason', 'Authorized override')
+            from core.utils import log_audit_event
+            log_audit_event(request, 'PROJECT_COMPLETION_OVERRIDE', 'projects', task, task.completion_override_reason)
+
+        if target_status_obj:
+            task.status = target_status_obj
+        task.completed = target_completed
+        if not task.organization_id:
+            task.organization = org
 
         task.save()
         status_name = task.status.name if task.status else ("Completed" if task.completed else "In Progress")
@@ -614,8 +840,11 @@ def delete_task_file(request, file_id):
     return JsonResponse({'success': False, 'error': 'Invalid method.'})
 
 @login_required
+@page_permission_required('projects')
 def add_task_milestone(request, task_id):
     if request.method == 'POST':
+        if not request.user.is_superuser and not request.user.profile.check_edit_permission('projects'):
+            return JsonResponse({'success': False, 'error': 'Permission denied.'}, status=403)
         org = request.user.profile.organization
         task = get_object_or_404(Task, id=task_id)
         if (task.lead and task.lead.organization != org) or (not task.lead and task.organization != org):
@@ -623,6 +852,9 @@ def add_task_milestone(request, task_id):
 
         title = request.POST.get('title', '').strip()
         due_date_str = request.POST.get('due_date', '').strip()
+        start_date_str = request.POST.get('start_date', '').strip()
+        description = request.POST.get('description', '').strip()
+        sprint_num = request.POST.get('sprint_number', '').strip()
         category = request.POST.get('category', 'milestone_deliverable').strip() or 'milestone_deliverable'
         if not title:
             return JsonResponse({'success': False, 'error': 'Milestone title is required.'})
@@ -633,13 +865,29 @@ def add_task_milestone(request, task_id):
                 due_date = datetime.strptime(due_date_str, '%Y-%m-%d').date()
             except ValueError:
                 pass
+        start_date = None
+        if start_date_str:
+            try:
+                start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            except ValueError:
+                pass
+
+        sprint_number = int(sprint_num) if sprint_num.isdigit() else (task.milestones.count() + 1)
 
         tm = TaskMilestone.objects.create(
             task=task,
             title=title,
+            description=description or None,
+            sprint_number=sprint_number,
             category=category,
-            due_date=due_date
+            start_date=start_date,
+            due_date=due_date,
+            status=request.POST.get('status', 'Pending') or 'Pending',
         )
+
+        assignee_ids = request.POST.getlist('assignees')
+        if assignee_ids:
+            tm.assignees.set(UserProfile.objects.filter(id__in=[int(a) for a in assignee_ids if a], organization=org))
 
         calc_prog = task.calculated_progress
         task.progress = calc_prog
@@ -648,8 +896,10 @@ def add_task_milestone(request, task_id):
         if task.lead:
             Activity.objects.create(
                 lead=task.lead,
+                project=task,
+                user=request.user.profile,
                 type='Task',
-                description=f"Added milestone '{tm.title}' to project '{task.title}'"
+                description=f"Added Milestone Sprint {tm.sprint_number:02d} '{tm.title}' to project '{task.title}'"
             )
 
         return JsonResponse({
@@ -657,6 +907,8 @@ def add_task_milestone(request, task_id):
             'milestone': {
                 'id': tm.id,
                 'title': tm.title,
+                'sprint_number': tm.sprint_number,
+                'completion_percentage': tm.completion_percentage,
                 'due_date': tm.due_date.strftime('%b %d'),
                 'due_date_iso': tm.due_date.strftime('%Y-%m-%d'),
                 'category': tm.category or 'milestone_deliverable',

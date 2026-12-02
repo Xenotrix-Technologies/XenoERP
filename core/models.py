@@ -32,6 +32,22 @@ class Organization(models.Model):
     def __str__(self):
         return self.name
 
+    def _invalidate_perm_cache(self):
+        try:
+            from django.core.cache import cache
+            safe_role = '_'.join((self.name or '').strip().lower().split())
+            cache.delete(f"staff_role_perms:{self.organization_id}:{safe_role}")
+        except Exception:
+            pass
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self._invalidate_perm_cache()
+
+    def delete(self, *args, **kwargs):
+        self._invalidate_perm_cache()
+        return super().delete(*args, **kwargs)
+
 
 class Department(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='departments')
@@ -47,6 +63,22 @@ class Department(models.Model):
     def __str__(self):
         return self.name
 
+    def _invalidate_perm_cache(self):
+        try:
+            from django.core.cache import cache
+            safe_role = '_'.join((self.name or '').strip().lower().split())
+            cache.delete(f"staff_role_perms:{self.organization_id}:{safe_role}")
+        except Exception:
+            pass
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self._invalidate_perm_cache()
+
+    def delete(self, *args, **kwargs):
+        self._invalidate_perm_cache()
+        return super().delete(*args, **kwargs)
+
 
 class StaffRole(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='staff_roles')
@@ -61,6 +93,22 @@ class StaffRole(models.Model):
 
     def __str__(self):
         return self.name
+
+    def _invalidate_perm_cache(self):
+        try:
+            from django.core.cache import cache
+            safe_role = '_'.join((self.name or '').strip().lower().split())
+            cache.delete(f"staff_role_perms:{self.organization_id}:{safe_role}")
+        except Exception:
+            pass
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self._invalidate_perm_cache()
+
+    def delete(self, *args, **kwargs):
+        self._invalidate_perm_cache()
+        return super().delete(*args, **kwargs)
 
 
 class UserProfile(models.Model):
@@ -207,6 +255,43 @@ class UserProfile(models.Model):
 
         return None
 
+    def _get_custom_perms(self):
+        if hasattr(self, '_cached_custom_perms'):
+            return self._cached_custom_perms
+        parsed = {}
+        if self.custom_permissions_json:
+            try:
+                parsed = json.loads(self.custom_permissions_json) or {}
+            except Exception:
+                parsed = {}
+        self._cached_custom_perms = parsed
+        return parsed
+
+    def _get_role_perms(self):
+        if hasattr(self, '_cached_role_perms'):
+            return self._cached_role_perms
+        parsed = {}
+        if self.role and self.organization_id:
+            try:
+                from django.core.cache import cache
+                safe_role = '_'.join((self.role or '').strip().lower().split())
+                cache_key = f"staff_role_perms:{self.organization_id}:{safe_role}"
+                cached = cache.get(cache_key)
+                if cached is None:
+                    role_obj = StaffRole.objects.filter(
+                        organization_id=self.organization_id, name__iexact=self.role
+                    ).only('permissions_json').first()
+                    if role_obj and role_obj.permissions_json:
+                        cached = json.loads(role_obj.permissions_json) or {}
+                    else:
+                        cached = {}
+                    cache.set(cache_key, cached, 60)
+                parsed = cached
+            except Exception:
+                parsed = {}
+        self._cached_role_perms = parsed
+        return parsed
+
     def check_page_permission(self, page_name):
         try:
             if getattr(self, 'user', None) and self.user.is_superuser:
@@ -215,65 +300,74 @@ class UserProfile(models.Model):
             pass
 
         role_lower = (self.role or '').lower().strip()
+        custom_perms = self._get_custom_perms()
+        role_perms = self._get_role_perms()
 
         # 1. Check Staff-specific overrides first
-        if self.custom_permissions_json:
-            try:
-                custom_perms = json.loads(self.custom_permissions_json)
-                res = self._lookup_perm_dict(custom_perms, page_name, action='view')
-                if res is not None:
-                    return res
-            except Exception:
-                pass
+        if custom_perms:
+            res = self._lookup_perm_dict(custom_perms, page_name, action='view')
+            if res is not None:
+                return res
 
         # 2. Check Role-level permissions second
-        if self.role and self.organization:
-            try:
-                role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                if role_obj and role_obj.permissions_json:
-                    perms = json.loads(role_obj.permissions_json)
-                    res = self._lookup_perm_dict(perms, page_name, action='view')
-                    if res is not None:
-                        return res
-            except Exception:
-                pass
+        if role_perms:
+            res = self._lookup_perm_dict(role_perms, page_name, action='view')
+            if res is not None:
+                return res
 
         # 3. Check Parent module fallback in custom_perms or perms if this is a subpage
         main_module = page_name.split('_')[0] if '_' in page_name else None
         if main_module and main_module != page_name:
-            if self.custom_permissions_json:
-                try:
-                    custom_perms = json.loads(self.custom_permissions_json)
-                    res = self._lookup_perm_dict(custom_perms, main_module, action='view')
-                    if res is not None:
-                        return res
-                except Exception:
-                    pass
-            if self.role and self.organization:
-                try:
-                    role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                    if role_obj and role_obj.permissions_json:
-                        perms = json.loads(role_obj.permissions_json)
-                        res = self._lookup_perm_dict(perms, main_module, action='view')
-                        if res is not None:
-                            return res
-                except Exception:
-                    pass
+            if custom_perms:
+                res = self._lookup_perm_dict(custom_perms, main_module, action='view')
+                if res is not None:
+                    return res
+            if role_perms:
+                res = self._lookup_perm_dict(role_perms, main_module, action='view')
+                if res is not None:
+                    return res
 
         # 4. Defaults fallback logic (only if no explicit permissions configured)
-        if 'admin' in role_lower:
+        if 'super admin' in role_lower or 'admin' in role_lower:
             return True
+        elif 'project manager' in role_lower:
+            return page_name in [
+                'dashboard', 'clients', 'projects', 'projects_status', 'project_status_settings',
+                'calendar', 'support', 'agreements', 'quotations', 'content_tracker', 'cms'
+            ]
         elif 'manager' in role_lower:
             return page_name not in ['role_permissions', 'notification_settings']
-        else:
+        elif 'finance' in role_lower:
             return page_name in [
-                'dashboard', 'leads', 'calendar', 'clients', 'support', 'projects',
-                'hr', 'finance', 'agreements', 'quotations', 'campaigns', 'cms', 'staff', 'services',
-                'lead_statuses', 'leads_settings', 'clients_status', 'projects_status',
-                'campaigns_status', 'calendar_status', 'support_status', 'finance_status',
-                'content_tracker', 'editor_dashboard', 'content_settings',
-                'cms_settings', 'post_management'
+                'dashboard', 'finance', 'finance_dashboard', 'finance_invoices', 'finance_income',
+                'finance_expenses', 'finance_reports', 'partner_payouts', 'finance_settings',
+                'finance_status', 'finance_status_settings', 'clients', 'quotations', 'agreements'
             ]
+        elif 'sales' in role_lower:
+            return page_name in [
+                'dashboard', 'leads', 'lead_statuses', 'leads_settings', 'pipeline',
+                'clients', 'quotations', 'agreements', 'calendar', 'services'
+            ]
+        elif 'developer' in role_lower:
+            return page_name in ['dashboard', 'projects', 'calendar', 'support']
+        elif 'marketing manager' in role_lower or 'campaign manager' in role_lower or 'social media manager' in role_lower:
+            return page_name in [
+                'dashboard', 'campaigns', 'campaign', 'campaigns_status', 'campaign_status_settings',
+                'post_management', 'cms', 'content_tracker', 'editor_dashboard', 'content_settings',
+                'cms_settings', 'clients', 'projects', 'calendar'
+            ]
+        elif 'reviewer' in role_lower:
+            return page_name in [
+                'dashboard', 'cms', 'content_tracker', 'editor_dashboard',
+                'post_management', 'campaigns', 'campaign', 'calendar'
+            ]
+        elif 'content' in role_lower or 'editor' in role_lower or 'writer' in role_lower or 'designer' in role_lower:
+            return page_name in [
+                'dashboard', 'cms', 'content_tracker', 'editor_dashboard', 'post_management',
+                'campaigns', 'campaign', 'calendar'
+            ]
+        else:
+            return page_name in ['dashboard', 'calendar', 'projects', 'support']
 
     def check_edit_permission(self, page_name):
         try:
@@ -283,26 +377,18 @@ class UserProfile(models.Model):
             pass
 
         # 1. Custom Staff Override
-        if self.custom_permissions_json:
-            try:
-                custom_perms = json.loads(self.custom_permissions_json)
-                res = self._lookup_perm_dict(custom_perms, page_name, action='edit')
-                if res is not None:
-                    return res
-            except Exception:
-                pass
+        custom_perms = self._get_custom_perms()
+        if custom_perms:
+            res = self._lookup_perm_dict(custom_perms, page_name, action='edit')
+            if res is not None:
+                return res
 
         # 2. Role-level permissions
-        if self.role and self.organization:
-            try:
-                role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                if role_obj and role_obj.permissions_json:
-                    perms = json.loads(role_obj.permissions_json)
-                    res = self._lookup_perm_dict(perms, page_name, action='edit')
-                    if res is not None:
-                        return res
-            except Exception:
-                pass
+        role_perms = self._get_role_perms()
+        if role_perms:
+            res = self._lookup_perm_dict(role_perms, page_name, action='edit')
+            if res is not None:
+                return res
 
         role_lower = (self.role or '').lower().strip()
         if 'admin' in role_lower:
@@ -318,26 +404,18 @@ class UserProfile(models.Model):
             pass
 
         # 1. Custom Staff Override
-        if self.custom_permissions_json:
-            try:
-                custom_perms = json.loads(self.custom_permissions_json)
-                res = self._lookup_perm_dict(custom_perms, page_name, action='delete')
-                if res is not None:
-                    return res
-            except Exception:
-                pass
+        custom_perms = self._get_custom_perms()
+        if custom_perms:
+            res = self._lookup_perm_dict(custom_perms, page_name, action='delete')
+            if res is not None:
+                return res
 
         # 2. Role-level permissions
-        if self.role and self.organization:
-            try:
-                role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                if role_obj and role_obj.permissions_json:
-                    perms = json.loads(role_obj.permissions_json)
-                    res = self._lookup_perm_dict(perms, page_name, action='delete')
-                    if res is not None:
-                        return res
-            except Exception:
-                pass
+        role_perms = self._get_role_perms()
+        if role_perms:
+            res = self._lookup_perm_dict(role_perms, page_name, action='delete')
+            if res is not None:
+                return res
 
         role_lower = (self.role or '').lower().strip()
         if 'admin' in role_lower:
@@ -616,3 +694,26 @@ class SystemNotification(models.Model):
 
     def __str__(self):
         return f"{self.type} - {self.user.username}"
+
+
+class AuditLog(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='audit_logs')
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='audit_logs')
+    action = models.CharField(max_length=100)
+    module = models.CharField(max_length=100)
+    object_type = models.CharField(max_length=100, blank=True, null=True)
+    object_id = models.CharField(max_length=64, blank=True, null=True)
+    object_repr = models.CharField(max_length=255, blank=True, null=True)
+    details = models.TextField(blank=True, null=True)
+    ip_address = models.CharField(max_length=50, blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'audit_logs'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['organization', 'module', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"[{self.module}] {self.action} - {self.object_repr or ''}"

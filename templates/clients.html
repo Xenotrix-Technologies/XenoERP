@@ -102,7 +102,7 @@
                 <div>
                     <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Monthly Retainer MRR</span>
                     <span class="text-2xl font-extrabold text-slate-900 tracking-tight mt-1 block">₹{{ metrics.total_mrr|floatformat:0 }}</span>
-                    <span class="text-[11px] font-medium text-sky-600 mt-1 block">Avg ₹{{ metrics.avg_retainer|floatformat:0 }}/client</span>
+                    <span class="text-[11px] font-medium text-sky-600 mt-1 block">Avg ₹{{ metrics.avg_retainer|floatformat:0 }}/retainer{% if metrics.one_time_clients_count %} • {{ metrics.one_time_clients_count }} one-time{% endif %}</span>
                 </div>
                 <div class="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
                     <i data-lucide="wallet" class="w-6 h-6"></i>
@@ -222,17 +222,17 @@
                         </div>
                     </div>
 
-                    <!-- Monthly Retainer Banner -->
-                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between">
+                    <!-- Billing / Retainer Banner -->
+                    <div class="p-3 rounded-xl {% if client.is_recurring %}bg-slate-50 border border-slate-200/80{% else %}bg-sky-50/60 border border-sky-200/70{% endif %} flex items-center justify-between">
                         <div>
-                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Monthly Retainer</span>
+                            <span class="text-[10px] font-bold {% if client.is_recurring %}text-slate-400{% else %}text-sky-600{% endif %} uppercase tracking-wider block">{{ client.billing_label }}</span>
                             <span class="text-xs text-slate-500 font-mono">{{ client.agreement_end_date }}</span>
                         </div>
                         <div class="text-right">
                             <span class="text-sm font-extrabold text-slate-900 font-mono">
-                                ₹{{ client.monthly_retainer|floatformat:0 }}
+                                ₹{{ client.display_amount|floatformat:0 }}
                             </span>
-                            <span class="text-[10px] text-slate-400 block">/ month</span>
+                            <span class="text-[10px] {% if client.is_recurring %}text-slate-400{% else %}text-sky-600 font-semibold{% endif %} block">{{ client.billing_period_label }}</span>
                         </div>
                     </div>
 
@@ -430,7 +430,7 @@
                 </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">Status</label>
                     <select id="modal-status" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500">
@@ -450,9 +450,22 @@
                         <option value="Starter">Starter</option>
                     </select>
                 </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">Monthly Retainer (₹)</label>
-                    <input type="number" id="modal-retainer" value="25000" step="1000" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500" />
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Billing Model</label>
+                    <select id="modal-billing-type" onchange="updateRetainerLabel()" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500">
+                        <option value="auto">Auto (From Service)</option>
+                        <option value="monthly">Monthly Retainer</option>
+                        <option value="one_time">One-Time Payment (Single Project)</option>
+                        <option value="milestone">Milestone-Based Payment</option>
+                        <option value="yearly">Yearly / Annual</option>
+                    </select>
+                </div>
+                <div>
+                    <label id="modal-retainer-label" class="block text-xs font-bold text-slate-700 mb-1">Monthly Retainer / Fee (₹)</label>
+                    <input type="number" id="modal-retainer" value="25000" step="500" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500" />
                 </div>
             </div>
 
@@ -584,7 +597,9 @@
         document.getElementById('drawer-company-name').textContent = client.company;
         document.getElementById('drawer-contact-name').textContent = client.name;
         document.getElementById('drawer-tier-badge').textContent = client.tier;
-        document.getElementById('drawer-retainer-badge').textContent = `₹${Number(client.monthly_retainer).toLocaleString()} / month`;
+        const drawerAmt = Number(client.display_amount ?? client.monthly_retainer ?? 0).toLocaleString();
+        const drawerSuffix = client.billing_period_label || '/ month';
+        document.getElementById('drawer-retainer-badge').textContent = `₹${drawerAmt} ${drawerSuffix.startsWith('/') ? drawerSuffix : '• ' + drawerSuffix}`;
         document.getElementById('drawer-start-date').textContent = client.agreement_start_date || 'N/A';
         document.getElementById('drawer-end-date').textContent = client.agreement_end_date || 'Perpetual';
         document.getElementById('drawer-contact-person').textContent = client.name || 'N/A';
@@ -675,6 +690,32 @@
     }
 
     // Modal Handlers
+    const SERVICE_BILLING_MAP = {{ service_billing_map_json|default:"{}"|safe }};
+
+    function updateRetainerLabel() {
+        const selectEl = document.getElementById('modal-billing-type');
+        const labelEl = document.getElementById('modal-retainer-label');
+        if (!selectEl || !labelEl) return;
+        let bt = selectEl.value;
+        if (bt === 'auto') {
+            const checked = Array.from(document.querySelectorAll('input[name="services"]:checked')).map(cb => SERVICE_BILLING_MAP[cb.value] || 'monthly');
+            if (checked.includes('monthly')) bt = 'monthly';
+            else if (checked.includes('yearly')) bt = 'yearly';
+            else if (checked.includes('milestone')) bt = 'milestone';
+            else if (checked.includes('one_time')) bt = 'one_time';
+        }
+        if (bt === 'one_time') labelEl.textContent = 'One-Time Project Fee (₹)';
+        else if (bt === 'milestone') labelEl.textContent = 'Milestone Contract Value (₹)';
+        else if (bt === 'yearly') labelEl.textContent = 'Annual Retainer Fee (₹)';
+        else labelEl.textContent = 'Monthly Retainer (₹)';
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('input[name="services"]').forEach(cb => {
+            cb.addEventListener('change', updateRetainerLabel);
+        });
+    });
+
     function openClientModal(client = null) {
         document.getElementById('modal-error').classList.add('hidden');
         document.getElementById('client-form').reset();
@@ -688,7 +729,8 @@
             document.getElementById('modal-phone').value = client.phone || '';
             document.getElementById('modal-status').value = client.status || 'Active';
             document.getElementById('modal-tier').value = client.tier || 'Growth';
-            document.getElementById('modal-retainer').value = client.monthly_retainer || 25000;
+            document.getElementById('modal-billing-type').value = client.lead_billing_type || 'auto';
+            document.getElementById('modal-retainer').value = (client.display_amount ?? client.monthly_retainer ?? 25000);
             document.getElementById('modal-notes').value = client.notes || '';
 
             // Check checkboxes
@@ -698,9 +740,11 @@
         } else {
             document.getElementById('modal-title').textContent = 'Onboard New Corporate Client';
             document.getElementById('modal-client-id').value = '';
+            document.getElementById('modal-billing-type').value = 'auto';
             document.getElementById('modal-retainer').value = 25000;
         }
 
+        updateRetainerLabel();
         document.getElementById('client-modal').classList.remove('hidden');
     }
 
@@ -738,6 +782,7 @@
         formData.append('phone', document.getElementById('modal-phone').value.trim());
         formData.append('status', document.getElementById('modal-status').value);
         formData.append('tier', document.getElementById('modal-tier').value);
+        formData.append('billing_type', document.getElementById('modal-billing-type').value);
         formData.append('monthly_retainer', document.getElementById('modal-retainer').value);
         formData.append('notes', document.getElementById('modal-notes').value.trim());
 

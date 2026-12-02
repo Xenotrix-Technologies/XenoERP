@@ -57,6 +57,7 @@ class Ticket(models.Model):
     status = models.CharField(max_length=50, default='Open')
     priority = models.CharField(max_length=50, default='Medium')
     assignee = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_tickets')
+    client = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='tickets')
     project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='tickets')
     description = models.TextField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
