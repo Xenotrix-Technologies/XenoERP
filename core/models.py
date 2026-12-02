@@ -32,6 +32,22 @@ class Organization(models.Model):
     def __str__(self):
         return self.name
 
+    def _invalidate_perm_cache(self):
+        try:
+            from django.core.cache import cache
+            safe_role = '_'.join((self.name or '').strip().lower().split())
+            cache.delete(f"staff_role_perms:{self.organization_id}:{safe_role}")
+        except Exception:
+            pass
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self._invalidate_perm_cache()
+
+    def delete(self, *args, **kwargs):
+        self._invalidate_perm_cache()
+        return super().delete(*args, **kwargs)
+
 
 class Department(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='departments')
@@ -47,6 +63,22 @@ class Department(models.Model):
     def __str__(self):
         return self.name
 
+    def _invalidate_perm_cache(self):
+        try:
+            from django.core.cache import cache
+            safe_role = '_'.join((self.name or '').strip().lower().split())
+            cache.delete(f"staff_role_perms:{self.organization_id}:{safe_role}")
+        except Exception:
+            pass
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self._invalidate_perm_cache()
+
+    def delete(self, *args, **kwargs):
+        self._invalidate_perm_cache()
+        return super().delete(*args, **kwargs)
+
 
 class StaffRole(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='staff_roles')
@@ -61,6 +93,22 @@ class StaffRole(models.Model):
 
     def __str__(self):
         return self.name
+
+    def _invalidate_perm_cache(self):
+        try:
+            from django.core.cache import cache
+            safe_role = '_'.join((self.name or '').strip().lower().split())
+            cache.delete(f"staff_role_perms:{self.organization_id}:{safe_role}")
+        except Exception:
+            pass
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self._invalidate_perm_cache()
+
+    def delete(self, *args, **kwargs):
+        self._invalidate_perm_cache()
+        return super().delete(*args, **kwargs)
 
 
 class UserProfile(models.Model):
@@ -207,6 +255,43 @@ class UserProfile(models.Model):
 
         return None
 
+    def _get_custom_perms(self):
+        if hasattr(self, '_cached_custom_perms'):
+            return self._cached_custom_perms
+        parsed = {}
+        if self.custom_permissions_json:
+            try:
+                parsed = json.loads(self.custom_permissions_json) or {}
+            except Exception:
+                parsed = {}
+        self._cached_custom_perms = parsed
+        return parsed
+
+    def _get_role_perms(self):
+        if hasattr(self, '_cached_role_perms'):
+            return self._cached_role_perms
+        parsed = {}
+        if self.role and self.organization_id:
+            try:
+                from django.core.cache import cache
+                safe_role = '_'.join((self.role or '').strip().lower().split())
+                cache_key = f"staff_role_perms:{self.organization_id}:{safe_role}"
+                cached = cache.get(cache_key)
+                if cached is None:
+                    role_obj = StaffRole.objects.filter(
+                        organization_id=self.organization_id, name__iexact=self.role
+                    ).only('permissions_json').first()
+                    if role_obj and role_obj.permissions_json:
+                        cached = json.loads(role_obj.permissions_json) or {}
+                    else:
+                        cached = {}
+                    cache.set(cache_key, cached, 60)
+                parsed = cached
+            except Exception:
+                parsed = {}
+        self._cached_role_perms = parsed
+        return parsed
+
     def check_page_permission(self, page_name):
         try:
             if getattr(self, 'user', None) and self.user.is_superuser:
@@ -215,50 +300,32 @@ class UserProfile(models.Model):
             pass
 
         role_lower = (self.role or '').lower().strip()
+        custom_perms = self._get_custom_perms()
+        role_perms = self._get_role_perms()
 
         # 1. Check Staff-specific overrides first
-        if self.custom_permissions_json:
-            try:
-                custom_perms = json.loads(self.custom_permissions_json)
-                res = self._lookup_perm_dict(custom_perms, page_name, action='view')
-                if res is not None:
-                    return res
-            except Exception:
-                pass
+        if custom_perms:
+            res = self._lookup_perm_dict(custom_perms, page_name, action='view')
+            if res is not None:
+                return res
 
         # 2. Check Role-level permissions second
-        if self.role and self.organization:
-            try:
-                role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                if role_obj and role_obj.permissions_json:
-                    perms = json.loads(role_obj.permissions_json)
-                    res = self._lookup_perm_dict(perms, page_name, action='view')
-                    if res is not None:
-                        return res
-            except Exception:
-                pass
+        if role_perms:
+            res = self._lookup_perm_dict(role_perms, page_name, action='view')
+            if res is not None:
+                return res
 
         # 3. Check Parent module fallback in custom_perms or perms if this is a subpage
         main_module = page_name.split('_')[0] if '_' in page_name else None
         if main_module and main_module != page_name:
-            if self.custom_permissions_json:
-                try:
-                    custom_perms = json.loads(self.custom_permissions_json)
-                    res = self._lookup_perm_dict(custom_perms, main_module, action='view')
-                    if res is not None:
-                        return res
-                except Exception:
-                    pass
-            if self.role and self.organization:
-                try:
-                    role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                    if role_obj and role_obj.permissions_json:
-                        perms = json.loads(role_obj.permissions_json)
-                        res = self._lookup_perm_dict(perms, main_module, action='view')
-                        if res is not None:
-                            return res
-                except Exception:
-                    pass
+            if custom_perms:
+                res = self._lookup_perm_dict(custom_perms, main_module, action='view')
+                if res is not None:
+                    return res
+            if role_perms:
+                res = self._lookup_perm_dict(role_perms, main_module, action='view')
+                if res is not None:
+                    return res
 
         # 4. Defaults fallback logic (only if no explicit permissions configured)
         if 'super admin' in role_lower or 'admin' in role_lower:
@@ -310,26 +377,18 @@ class UserProfile(models.Model):
             pass
 
         # 1. Custom Staff Override
-        if self.custom_permissions_json:
-            try:
-                custom_perms = json.loads(self.custom_permissions_json)
-                res = self._lookup_perm_dict(custom_perms, page_name, action='edit')
-                if res is not None:
-                    return res
-            except Exception:
-                pass
+        custom_perms = self._get_custom_perms()
+        if custom_perms:
+            res = self._lookup_perm_dict(custom_perms, page_name, action='edit')
+            if res is not None:
+                return res
 
         # 2. Role-level permissions
-        if self.role and self.organization:
-            try:
-                role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                if role_obj and role_obj.permissions_json:
-                    perms = json.loads(role_obj.permissions_json)
-                    res = self._lookup_perm_dict(perms, page_name, action='edit')
-                    if res is not None:
-                        return res
-            except Exception:
-                pass
+        role_perms = self._get_role_perms()
+        if role_perms:
+            res = self._lookup_perm_dict(role_perms, page_name, action='edit')
+            if res is not None:
+                return res
 
         role_lower = (self.role or '').lower().strip()
         if 'admin' in role_lower:
@@ -345,26 +404,18 @@ class UserProfile(models.Model):
             pass
 
         # 1. Custom Staff Override
-        if self.custom_permissions_json:
-            try:
-                custom_perms = json.loads(self.custom_permissions_json)
-                res = self._lookup_perm_dict(custom_perms, page_name, action='delete')
-                if res is not None:
-                    return res
-            except Exception:
-                pass
+        custom_perms = self._get_custom_perms()
+        if custom_perms:
+            res = self._lookup_perm_dict(custom_perms, page_name, action='delete')
+            if res is not None:
+                return res
 
         # 2. Role-level permissions
-        if self.role and self.organization:
-            try:
-                role_obj = StaffRole.objects.filter(organization=self.organization, name__iexact=self.role).first()
-                if role_obj and role_obj.permissions_json:
-                    perms = json.loads(role_obj.permissions_json)
-                    res = self._lookup_perm_dict(perms, page_name, action='delete')
-                    if res is not None:
-                        return res
-            except Exception:
-                pass
+        role_perms = self._get_role_perms()
+        if role_perms:
+            res = self._lookup_perm_dict(role_perms, page_name, action='delete')
+            if res is not None:
+                return res
 
         role_lower = (self.role or '').lower().strip()
         if 'admin' in role_lower:

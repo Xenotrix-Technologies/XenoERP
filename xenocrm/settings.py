@@ -177,7 +177,6 @@ TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
         'DIRS': [BASE_DIR / 'templates'],
-        'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
                 'django.template.context_processors.debug',
@@ -187,11 +186,43 @@ TEMPLATES = [
                 'django.contrib.messages.context_processors.messages',
                 'core.context_processors.unread_notifications_count',
             ],
+            'loaders': [
+                ('django.template.loaders.cached.Loader', [
+                    'django.template.loaders.filesystem.Loader',
+                    'django.template.loaders.app_directories.Loader',
+                ]),
+            ] if (not DEBUG and 'test' not in sys.argv) else [
+                'django.template.loaders.filesystem.Loader',
+                'django.template.loaders.app_directories.Loader',
+            ],
         },
     },
 ]
 
 WSGI_APPLICATION = 'xenocrm.wsgi.application'
+
+
+# Caching & Sessions (in-memory cache backed by DB for sessions)
+REDIS_URL = env('REDIS_URL', default='')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'TIMEOUT': 300,
+        }
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'xenocrm-default-cache',
+            'TIMEOUT': 300,
+            'OPTIONS': {'MAX_ENTRIES': 5000},
+        }
+    }
+
+SESSION_ENGINE = 'django.contrib.sessions.backends.cached_db'
 
 
 # Database
@@ -200,11 +231,12 @@ WSGI_APPLICATION = 'xenocrm.wsgi.application'
 db_url = os.environ.get('DATABASE_URL', '')
 is_local_db = 'localhost' in db_url or '127.0.0.1' in db_url or 'sqlite' in db_url
 is_pooler = ':6543' in db_url or 'pooler.supabase.com' in db_url
+default_conn_max_age = 0 if DEBUG else (60 if is_pooler else 600)
 
 DATABASES = {
     'default': dj_database_url.config(
         default=db_url,
-        conn_max_age=0 if DEBUG or is_pooler or not is_local_db else env.int('CONN_MAX_AGE', default=600),
+        conn_max_age=env.int('CONN_MAX_AGE', default=default_conn_max_age),
         conn_health_checks=True,
         ssl_require=env.bool('DB_SSL_REQUIRE', default=not is_local_db),
     )
