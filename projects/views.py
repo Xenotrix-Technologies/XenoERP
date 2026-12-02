@@ -20,10 +20,52 @@ from .models import (
 from core.models import UserProfile, SystemNotification
 from core.permissions import page_permission_required
 from leads.models import Lead
-from services.models import Service
+from services.models import Service, infer_billing_type_for_service_name
 from activities.models import Task, TaskFile, Activity, Event
 
 # ── Clients Views ────────────────────────────────────────────────────────────
+
+def _resolve_client_billing(lead, agreement, lead_services):
+    """
+    Determine whether a client's engagement is a recurring retainer ('monthly'/'yearly')
+    or a single/milestone project ('one_time'/'milestone') without forcing every
+    client into a monthly retainer.
+    """
+    explicit = (getattr(lead, 'billing_type', None) or 'auto').strip().lower()
+    if explicit and explicit != 'auto':
+        return explicit
+
+    if agreement and agreement.payment_cycle:
+        cycle = agreement.payment_cycle.strip().lower()
+        if any(k in cycle for k in ('one-time', 'one time', 'single', 'fixed', 'project')):
+            return 'one_time'
+        if 'milestone' in cycle:
+            return 'milestone'
+        if 'year' in cycle or 'annual' in cycle:
+            return 'yearly'
+        if 'month' in cycle:
+            # Respect monthly only if there is an actual monthly_fee or recurring service
+            if agreement.monthly_fee and float(agreement.monthly_fee) > 0:
+                return 'monthly'
+
+    if lead_services:
+        types = [s.effective_billing_type for s in lead_services]
+        if 'monthly' in types:
+            return 'monthly'
+        if 'yearly' in types:
+            return 'yearly'
+        if 'milestone' in types:
+            return 'milestone'
+        if 'one_time' in types:
+            return 'one_time'
+
+    if agreement and agreement.service:
+        return agreement.service.effective_billing_type
+    if agreement and agreement.agreement_type:
+        return infer_billing_type_for_service_name(agreement.agreement_type)
+
+    return 'monthly'
+
 
 @login_required
 @page_permission_required('clients')
@@ -44,7 +86,10 @@ def clients_view(request):
     clients_list = []
     total_mrr = 0.0
     total_contract_value = 0.0
+    one_time_projects_value = 0.0
     active_count = 0
+    active_recurring_count = 0
+    one_time_clients_count = 0
     onboarding_count = 0
     paused_count = 0
     completed_count = 0
@@ -57,12 +102,30 @@ def clients_view(request):
 
         clean_comp = company_name.strip().lower() if company_name else ''
         agreement = agreements_by_lead.get(lead.id) or (agreements_by_company.get(clean_comp) if clean_comp else None)
+        lead_services = list(lead.services.all())
 
-        monthly_retainer = float(agreement.monthly_fee) if agreement and agreement.monthly_fee else (
-            round(total_val / 12, 2) if total_val > 50000 else total_val
-        )
-        if monthly_retainer == 0 and total_val > 0:
-            monthly_retainer = total_val
+        billing_type = _resolve_client_billing(lead, agreement, lead_services)
+        is_recurring = billing_type in ('monthly', 'yearly')
+
+        if is_recurring:
+            monthly_retainer = float(agreement.monthly_fee) if agreement and agreement.monthly_fee else (
+                round(total_val / 12, 2) if total_val > 50000 else total_val
+            )
+            if monthly_retainer == 0 and total_val > 0:
+                monthly_retainer = total_val
+            display_amount = monthly_retainer
+            billing_label = 'ANNUAL RETAINER' if billing_type == 'yearly' else 'MONTHLY RETAINER'
+            billing_period_label = '/ year' if billing_type == 'yearly' else '/ month'
+            default_end_label = 'Annual Contract' if billing_type == 'yearly' else 'Perpetual Retainer'
+        else:
+            monthly_retainer = 0.0
+            agr_val = float(agreement.total_value) if agreement and agreement.total_value else 0.0
+            display_amount = total_val if total_val > 0 else agr_val
+            billing_label = 'MILESTONE PROJECT' if billing_type == 'milestone' else 'ONE-TIME PROJECT'
+            billing_period_label = 'Milestone-Based' if billing_type == 'milestone' else 'Single Payment'
+            default_end_label = 'Milestone Schedule' if billing_type == 'milestone' else 'One-Time Payment'
+            one_time_projects_value += display_amount
+            one_time_clients_count += 1
 
         st = (lead.status or '').strip().lower()
         if st in ['completed']:
@@ -71,7 +134,9 @@ def clients_view(request):
         elif st in ['active', 'contracted', 'won']:
             status_tab = 'active'
             active_count += 1
-            total_mrr += monthly_retainer
+            if is_recurring:
+                total_mrr += monthly_retainer
+                active_recurring_count += 1
         elif st in ['qualified', 'new', 'onboarding', 'proposal']:
             status_tab = 'onboarding'
             onboarding_count += 1
@@ -90,7 +155,7 @@ def clients_view(request):
         else:
             tier = 'Starter'
 
-        services_list = [s.name for s in lead.services.all()]
+        services_list = [s.name for s in lead_services]
         if not services_list:
             if agreement and agreement.service:
                 services_list.append(agreement.service.name)
@@ -158,12 +223,18 @@ def clients_view(request):
             'status': lead.status,
             'status_tab': status_tab,
             'tier': tier,
+            'billing_type': billing_type,
+            'lead_billing_type': getattr(lead, 'billing_type', 'auto') or 'auto',
+            'is_recurring': is_recurring,
+            'billing_label': billing_label,
+            'billing_period_label': billing_period_label,
+            'display_amount': display_amount,
             'monthly_retainer': monthly_retainer,
             'contract_value': total_val,
             'paid_amount': paid_val,
             'services': services_list,
             'agreement_start_date': agreement.start_date.strftime('%b %d, %Y') if agreement and agreement.start_date else (lead.created_at.strftime('%b %d, %Y') if lead.created_at else ''),
-            'agreement_end_date': agreement.end_date.strftime('%b %d, %Y') if agreement and agreement.end_date else 'Perpetual Retainer',
+            'agreement_end_date': agreement.end_date.strftime('%b %d, %Y') if agreement and agreement.end_date else default_end_label,
             'projects': projects_data,
             'projects_count': len(projects_data),
             'active_tasks_count': active_tasks_count,
@@ -172,23 +243,31 @@ def clients_view(request):
             'notes': lead.notes or ''
         })
 
-    all_service_names = list(services_qs.values_list('name', flat=True))
+    all_service_objs = list(services_qs)
+    all_service_names = [s.name for s in all_service_objs]
     if not all_service_names:
         all_service_names = ['Digital Marketing', 'SEO Retainer', 'Website Development', 'Content Strategy', 'Social Media', 'E-Commerce']
+    service_billing_map = {s.name: s.effective_billing_type for s in all_service_objs}
+    for s_name in all_service_names:
+        service_billing_map.setdefault(s_name, infer_billing_type_for_service_name(s_name))
 
-    avg_retainer = round(total_mrr / active_count, 2) if active_count > 0 else 0.0
+    avg_retainer = round(total_mrr / active_recurring_count, 2) if active_recurring_count > 0 else 0.0
 
     context = {
         'clients': clients_list,
         'clients_json': json.dumps(clients_list, default=str),
         'services': all_service_names,
+        'service_billing_map_json': json.dumps(service_billing_map),
         'metrics': {
             'total_clients': len(clients_list),
             'active_clients': active_count,
+            'active_recurring_count': active_recurring_count,
+            'one_time_clients_count': one_time_clients_count,
             'onboarding_clients': onboarding_count,
             'paused_clients': paused_count,
             'completed_clients': completed_count,
             'total_mrr': total_mrr,
+            'one_time_projects_value': one_time_projects_value,
             'total_contract_value': total_contract_value,
             'avg_retainer': avg_retainer
         }
@@ -209,14 +288,39 @@ def quick_create_client_ajax(request):
         status = request.POST.get('status', 'Active').strip()
         tier = request.POST.get('tier', 'Growth').strip()
         notes = request.POST.get('notes', '').strip()
+        billing_type = (request.POST.get('billing_type') or 'auto').strip().lower()
+        if billing_type not in ('auto', 'monthly', 'one_time', 'milestone', 'yearly'):
+            billing_type = 'auto'
 
         try:
-            monthly_retainer = float(request.POST.get('monthly_retainer', 0.0))
+            entered_amount = float(request.POST.get('monthly_retainer', 0.0))
         except (ValueError, TypeError):
-            monthly_retainer = 0.0
+            entered_amount = 0.0
 
         if not name:
             return JsonResponse({'success': False, 'error': 'Client contact name is required.'})
+
+        selected_services = request.POST.getlist('services[]') or request.POST.getlist('services')
+        service_objs = []
+        if selected_services:
+            for s_name in selected_services:
+                s_clean = s_name.strip()
+                if s_clean:
+                    inferred = infer_billing_type_for_service_name(s_clean)
+                    service_obj, _ = Service.objects.get_or_create(
+                        organization=org, name=s_clean, defaults={'billing_type': inferred}
+                    )
+                    service_objs.append(service_obj)
+
+        effective_bt = billing_type
+        if effective_bt == 'auto' and service_objs:
+            types = [s.effective_billing_type for s in service_objs]
+            effective_bt = 'monthly' if 'monthly' in types else ('yearly' if 'yearly' in types else types[0])
+
+        if effective_bt in ('one_time', 'milestone', 'yearly'):
+            lead_value = entered_amount if entered_amount > 0 else 0.0
+        else:
+            lead_value = entered_amount * 12 if entered_amount > 0 else 50000.0
 
         lead = Lead.objects.create(
             organization=org,
@@ -226,17 +330,15 @@ def quick_create_client_ajax(request):
             phone_number=phone,
             status=status,
             stage='Won' if status.lower() in ['active', 'contracted'] else 'New',
-            value=monthly_retainer * 12 if monthly_retainer > 0 else 50000.0,
+            value=lead_value,
             is_client=True,
+            billing_type=billing_type,
             lifecycle_stage=tier if tier in ['Enterprise', 'Growth', 'Pro', 'Starter'] else 'Growth',
             notes=notes
         )
 
-        selected_services = request.POST.getlist('services[]') or request.POST.getlist('services')
-        if selected_services:
-            for s_name in selected_services:
-                service_obj, _ = Service.objects.get_or_create(organization=org, name=s_name.strip())
-                lead.services.add(service_obj)
+        for service_obj in service_objs:
+            lead.services.add(service_obj)
 
         return JsonResponse({
             'success': True,
@@ -295,20 +397,55 @@ def edit_client_ajax(request, client_id):
             lead.lifecycle_stage = tier
         if 'notes' in request.POST:
             lead.notes = notes
+        if 'billing_type' in request.POST:
+            bt = (request.POST.get('billing_type') or 'auto').strip().lower()
+            if bt in ('auto', 'monthly', 'one_time', 'milestone', 'yearly'):
+                lead.billing_type = bt
+
+        selected_services = request.POST.getlist('services[]') or request.POST.getlist('services')
+        if 'services[]' in request.POST or 'services' in request.POST:
+            lead.services.clear()
+            if selected_services:
+                for s_name in selected_services:
+                    s_clean = s_name.strip()
+                    if s_clean:
+                        inferred = infer_billing_type_for_service_name(s_clean)
+                        service_obj, _ = Service.objects.get_or_create(
+                            organization=org, name=s_clean, defaults={'billing_type': inferred}
+                        )
+                        lead.services.add(service_obj)
+
+        agreements_qs = Agreement.objects.filter(
+            Q(lead=lead) | (Q(company_name__iexact=lead.company) if lead.company else Q(id=0)),
+            organization=org
+        )
+        effective_bt = _resolve_client_billing(lead, agreements_qs.first(), list(lead.services.all()))
 
         retainer_val = request.POST.get('monthly_retainer')
         if retainer_val is not None and retainer_val != '':
             try:
-                monthly_fee = float(retainer_val)
-                lead.value = monthly_fee * 12
-                agreements = Agreement.objects.filter(
-                    Q(lead=lead) | (Q(company_name__iexact=lead.company) if lead.company else Q(id=0)),
-                    organization=org
-                )
-                for agr in agreements:
-                    agr.monthly_fee = monthly_fee
-                    agr.total_value = monthly_fee * 12
-                    agr.save()
+                entered_amount = float(retainer_val)
+                if effective_bt in ('one_time', 'milestone'):
+                    lead.value = entered_amount
+                    for agr in agreements_qs:
+                        agr.monthly_fee = 0
+                        agr.total_value = entered_amount
+                        agr.payment_cycle = 'Milestone' if effective_bt == 'milestone' else 'One-Time'
+                        agr.save()
+                elif effective_bt == 'yearly':
+                    lead.value = entered_amount
+                    for agr in agreements_qs:
+                        agr.monthly_fee = round(entered_amount / 12, 2)
+                        agr.total_value = entered_amount
+                        agr.payment_cycle = 'Yearly'
+                        agr.save()
+                else:
+                    lead.value = entered_amount * 12
+                    for agr in agreements_qs:
+                        agr.monthly_fee = entered_amount
+                        agr.total_value = entered_amount * 12
+                        agr.payment_cycle = 'Monthly'
+                        agr.save()
             except (ValueError, TypeError):
                 pass
 
@@ -316,16 +453,6 @@ def edit_client_ajax(request, client_id):
 
         if company and old_company and company != old_company:
             Lead.objects.filter(organization=org, company=old_company).update(company=company)
-
-        selected_services = request.POST.getlist('services[]') or request.POST.getlist('services')
-        if 'services[]' in request.POST or 'services' in request.POST:
-            lead.services.clear()
-            if selected_services:
-                for s_name in selected_services:
-                    s_name = s_name.strip()
-                    if s_name:
-                        service_obj, _ = Service.objects.get_or_create(organization=org, name=s_name)
-                        lead.services.add(service_obj)
 
         from urllib.parse import quote
         return JsonResponse({

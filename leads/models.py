@@ -121,6 +121,17 @@ class Lead(models.Model):
     industry = models.CharField(max_length=100, blank=True, null=True)
     website = models.URLField(max_length=500, blank=True, null=True)
     client_category = models.CharField(max_length=100, blank=True, null=True)
+    billing_type = models.CharField(
+        max_length=20,
+        choices=[
+            ('auto', 'Auto (From Service / Agreement)'),
+            ('monthly', 'Monthly Retainer'),
+            ('one_time', 'One-Time Payment'),
+            ('milestone', 'Milestone-Based'),
+            ('yearly', 'Yearly / Annual'),
+        ],
+        default='auto'
+    )
     date_time = models.DateTimeField(default=timezone.now, blank=True, null=True)
     last_followup_date_time = models.DateTimeField(blank=True, null=True)
     followup_wanted_date_time = models.DateTimeField(blank=True, null=True)

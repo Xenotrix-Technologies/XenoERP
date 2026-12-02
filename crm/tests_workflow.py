@@ -357,3 +357,53 @@ class XenoERPWorkflowAuditTests(TestCase):
         self.assertEqual(r_del.status_code, 200)
         self.assertFalse(Task.objects.filter(id=task.id).exists())
 
+    def test_12_client_billing_one_time_vs_monthly_retainer(self):
+        self.client_http.force_login(self.admin_user)
+        # 1. Create a Website Development client (one-time payment) via quick_create_client_ajax
+        r_web = self.client_http.post(reverse('quick_create_client_ajax'), {
+            'company': 'Zeba Web Studio',
+            'name': 'Musthafa',
+            'status': 'Active',
+            'tier': 'Starter',
+            'billing_type': 'auto',
+            'monthly_retainer': '43000',
+            'services[]': ['Website Development'],
+        })
+        self.assertEqual(r_web.status_code, 200)
+        web_id = r_web.json()['client_id']
+        web_client = Lead.objects.get(id=web_id)
+        # One-time project fee must NOT be multiplied by 12
+        self.assertEqual(float(web_client.value), 43000.0)
+
+        # 2. Create a Social Media client (monthly retainer)
+        r_sm = self.client_http.post(reverse('quick_create_client_ajax'), {
+            'company': 'Siv Digital',
+            'name': 'Sandhya',
+            'status': 'Active',
+            'tier': 'Starter',
+            'billing_type': 'monthly',
+            'monthly_retainer': '18000',
+            'services[]': ['Social Media'],
+        })
+        self.assertEqual(r_sm.status_code, 200)
+
+        # 3. Verify clients_view renders one-time vs monthly accurately & MRR excludes one-time project
+        resp = self.client_http.get(reverse('clients'))
+        self.assertEqual(resp.status_code, 200)
+        clients_data = {c['company']: c for c in resp.context['clients']}
+        self.assertEqual(clients_data['Zeba Web Studio']['billing_label'], 'ONE-TIME PROJECT')
+        self.assertEqual(clients_data['Zeba Web Studio']['billing_period_label'], 'Single Payment')
+        self.assertEqual(clients_data['Zeba Web Studio']['display_amount'], 43000.0)
+        self.assertEqual(clients_data['Zeba Web Studio']['monthly_retainer'], 0.0)
+        self.assertFalse(clients_data['Zeba Web Studio']['is_recurring'])
+
+        self.assertEqual(clients_data['Siv Digital']['billing_label'], 'MONTHLY RETAINER')
+        self.assertEqual(clients_data['Siv Digital']['billing_period_label'], '/ month')
+        self.assertEqual(clients_data['Siv Digital']['monthly_retainer'], 18000.0)
+        self.assertTrue(clients_data['Siv Digital']['is_recurring'])
+
+        # MRR must only include the recurring client (18000), not the 43000 one-time web project
+        self.assertEqual(resp.context['metrics']['total_mrr'], 18000.0)
+        self.assertEqual(resp.context['metrics']['one_time_clients_count'], 1)
+
+
