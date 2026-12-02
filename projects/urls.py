@@ -32,6 +32,10 @@ urlpatterns = [
     path('agreements/<int:agreement_id>/edit/', views.update_agreement_view, name='edit_agreement'),
     path('agreements/<int:agreement_id>/delete/', views.delete_agreement_view, name='delete_agreement'),
     path('agreements/<int:agreement_id>/print/', views.agreement_print_view, name='print_agreement'),
+    path('agreements/<int:agreement_id>/pdf/', views.agreement_pdf_view, name='agreement_pdf'),
+    path('agreements/<int:agreement_id>/upload-signed/', views.agreement_upload_signed, name='agreement_upload_signed'),
+    path('agreements/<int:agreement_id>/activate-project/', views.agreement_activate_project, name='agreement_activate_project'),
+    path('agreements/<int:agreement_id>/create-invoice/', views.agreement_create_invoice, name='agreement_create_invoice'),
     path('agreement/view/<str:public_token>/', views.public_agreement_view, name='public_agreement_view'),
     path('agreement/view/<str:public_token>/sign/', views.public_agreement_sign, name='public_agreement_sign'),
 ]

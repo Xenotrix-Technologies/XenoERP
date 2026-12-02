@@ -2,6 +2,7 @@ import csv
 import io
 import json
 from datetime import timedelta, datetime
+from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import unquote
 from django.shortcuts import render, redirect, get_object_or_404
 from django.http import JsonResponse, HttpResponse
@@ -9,7 +10,8 @@ from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.db.models import Q
+from django.db.models import Q, Sum
+from django.template.loader import render_to_string
 
 from .models import (
     ClientStatus, ProjectStatus, Agreement, AgreementVersion,
@@ -940,15 +942,55 @@ def project_status_settings(request):
 @page_permission_required('agreements')
 def agreements_list_view(request):
     org = request.user.profile.organization
-    agreements = Agreement.objects.filter(organization=org)
+    today = timezone.now().date()
 
-    for agr in agreements:
-        if agr.status == 'Active' and agr.end_date and agr.end_date < timezone.now().date():
-            agr.status = 'Expired'
-            agr.save()
+    # Auto-expire active agreements past their end date
+    Agreement.objects.filter(
+        organization=org, status='Active', end_date__lt=today
+    ).update(status='Expired')
+
+    show_archived = request.GET.get('archived') == '1'
+    base_qs = Agreement.objects.filter(organization=org, is_archived=show_archived).select_related('lead', 'service', 'project')
+
+    search_query = request.GET.get('q', '').strip()
+    status_filter = request.GET.get('status', '').strip()
+
+    agreements = base_qs
+    if search_query:
+        agreements = agreements.filter(
+            Q(agreement_number__icontains=search_query) |
+            Q(client_name__icontains=search_query) |
+            Q(company_name__icontains=search_query) |
+            Q(project_name__icontains=search_query)
+        )
+    if status_filter:
+        agreements = agreements.filter(status=status_filter)
+
+    # Real KPIs computed from non-archived agreements
+    kpi_qs = Agreement.objects.filter(organization=org, is_archived=False)
+    expiring_cutoff = today + timedelta(days=30)
+    kpis = {
+        'total_agreements': kpi_qs.count(),
+        'pending_signatures': kpi_qs.filter(
+            status__in=['Draft', 'Internal Review', 'Approved', 'Sent', 'Sent to Client', 'Viewed', 'Client Review', 'Revision Requested']
+        ).count(),
+        'active_agreements': kpi_qs.filter(status__in=['Signed', 'Active']).count(),
+        'expiring_agreements': kpi_qs.filter(
+            status__in=['Signed', 'Active'], end_date__gte=today, end_date__lte=expiring_cutoff
+        ).count(),
+        'completed_agreements': kpi_qs.filter(status='Completed').count(),
+        'terminated_agreements': kpi_qs.filter(status__in=['Terminated', 'Expired']).count(),
+        'total_contract_value': kpi_qs.exclude(status__in=['Terminated', 'Expired']).aggregate(
+            total=Sum('total_value')
+        )['total'] or Decimal('0.00'),
+    }
 
     return render(request, 'agreements_list.html', {
-        'agreements': agreements
+        'agreements': agreements,
+        'kpis': kpis,
+        'search_query': search_query,
+        'status_filter': status_filter,
+        'show_archived': show_archived,
     })
 
 @login_required
@@ -968,9 +1010,10 @@ def create_agreement_view(request):
 
     if request.method == 'POST':
         try:
-            year = timezone.now().year
-            count = Agreement.objects.filter(organization=org, created_at__year=year).count()
-            agreement_number = f"AGR-{year}-{count + 1:03d}"
+            from finance.document_services import allocate_document_number
+            from core.utils import log_audit_event
+
+            agreement_number = allocate_document_number(org, 'agreement')
 
             service_id = request.POST.get('service')
             service = None
@@ -990,10 +1033,19 @@ def create_agreement_view(request):
             elif selected_lead:
                 lead = selected_lead
 
+            project_id = request.POST.get('project_id')
+            project = None
+            if project_id:
+                try:
+                    project = Task.objects.get(id=int(project_id), organization=org)
+                except (ValueError, Task.DoesNotExist):
+                    pass
+
             agreement = Agreement.objects.create(
                 organization=org,
                 agreement_number=agreement_number,
                 lead=lead,
+                project=project,
                 date=request.POST.get('date') or timezone.now().date(),
                 start_date=request.POST.get('start_date') or timezone.now().date(),
                 end_date=request.POST.get('end_date') or (timezone.now().date() + timedelta(days=365)),
@@ -1027,6 +1079,8 @@ def create_agreement_view(request):
                 notice_period=request.POST.get('notice_period') or 30,
                 notes=request.POST.get('notes', ''),
                 project_estimation_json=request.POST.get('project_estimation_json', ''),
+                prepared_by=request.user.profile,
+                authorized_signatory=request.POST.get('authorized_signatory', ''),
                 status=request.POST.get('status', 'Draft')
             )
 
@@ -1053,6 +1107,21 @@ def create_agreement_view(request):
                 if text:
                     ClientResponsibility.objects.create(agreement=agreement, responsibility=text)
 
+            AgreementVersion.objects.create(
+                agreement=agreement,
+                version_number=agreement.version or 1,
+                snapshot_json=json.dumps({
+                    'agreement_number': agreement.agreement_number,
+                    'status': agreement.status,
+                    'total_value': str(agreement.total_value),
+                    'project_name': agreement.project_name,
+                    'client_name': agreement.client_name,
+                }),
+                created_by=request.user,
+                change_summary='Initial agreement created'
+            )
+            log_audit_event(request, 'create', 'Agreement', agreement, f"Created agreement {agreement.agreement_number}")
+
             SystemNotification.objects.create(user=request.user, message='Agreement created successfully.', type='success')
             return redirect('agreements')
         except Exception as e:
@@ -1077,7 +1146,18 @@ def update_agreement_view(request, agreement_id):
     clients = Lead.objects.filter(organization=org).order_by('company', 'name')
 
     if request.method == 'POST':
+        create_amendment = request.POST.get('create_amendment') == '1'
+        if agreement.status in ('Signed', 'Active', 'Completed') and not create_amendment:
+            messages.error(request, 'Signed or active agreements cannot be edited directly. Create an amendment/revision instead.')
+            return redirect('agreements')
+
         try:
+            from core.utils import log_audit_event
+
+            if create_amendment:
+                agreement.version = (agreement.version or 1) + 1
+                agreement.revision_notes = request.POST.get('revision_notes', agreement.revision_notes or '')
+
             agreement.date = request.POST.get('date') or timezone.now().date()
             agreement.start_date = request.POST.get('start_date') or timezone.now().date()
             agreement.end_date = request.POST.get('end_date') or (timezone.now().date() + timedelta(days=365))
@@ -1093,6 +1173,13 @@ def update_agreement_view(request, agreement_id):
                 try:
                     agreement.lead = Lead.objects.get(id=int(client_lead_id), organization=org)
                 except (ValueError, Lead.DoesNotExist):
+                    pass
+
+            project_id = request.POST.get('project_id')
+            if project_id:
+                try:
+                    agreement.project = Task.objects.get(id=int(project_id), organization=org)
+                except (ValueError, Task.DoesNotExist):
                     pass
 
             service_id = request.POST.get('service')
@@ -1126,7 +1213,12 @@ def update_agreement_view(request, agreement_id):
             agreement.notice_period = request.POST.get('notice_period') or 30
             agreement.notes = request.POST.get('notes', '')
             agreement.project_estimation_json = request.POST.get('project_estimation_json', '')
-            agreement.status = request.POST.get('status', 'Draft')
+            if 'authorized_signatory' in request.POST:
+                agreement.authorized_signatory = request.POST.get('authorized_signatory', '')
+            if create_amendment:
+                agreement.status = request.POST.get('status', 'Draft')
+            else:
+                agreement.status = request.POST.get('status', agreement.status or 'Draft')
             agreement.save()
 
             agreement.services.all().delete()
@@ -1154,6 +1246,24 @@ def update_agreement_view(request, agreement_id):
                 text = r.strip()
                 if text:
                     ClientResponsibility.objects.create(agreement=agreement, responsibility=text)
+
+            latest_ver = agreement.versions.order_by('-version_number').first()
+            next_ver_num = (latest_ver.version_number + 1) if latest_ver else (agreement.version or 1)
+            AgreementVersion.objects.create(
+                agreement=agreement,
+                version_number=next_ver_num,
+                snapshot_json=json.dumps({
+                    'agreement_number': agreement.agreement_number,
+                    'version': agreement.version,
+                    'status': agreement.status,
+                    'total_value': str(agreement.total_value),
+                    'project_name': agreement.project_name,
+                    'client_name': agreement.client_name,
+                }),
+                created_by=request.user,
+                change_summary='Amendment created' if create_amendment else 'Agreement updated'
+            )
+            log_audit_event(request, 'update', 'Agreement', agreement, f"Updated agreement {agreement.agreement_number} (v{next_ver_num})")
 
             SystemNotification.objects.create(user=request.user, message='Agreement updated successfully.', type='success')
             return redirect('agreements')
@@ -1247,11 +1357,13 @@ def public_agreement_sign(request, public_token):
         agreement.save()
 
         try:
+            latest_ver = agreement.versions.order_by('-version_number').first()
+            next_ver = (latest_ver.version_number + 1) if latest_ver else (agreement.version or 1)
             AgreementVersion.objects.create(
                 agreement=agreement,
-                version_number=1,
+                version_number=next_ver,
                 created_by=None,
-                snapshot_data={'signed': True, 'signed_at': str(agreement.signed_at)},
+                snapshot_json=json.dumps({'signed': True, 'signed_at': str(agreement.signed_at), 'signed_by_name': signer_name}),
                 change_summary='Signed via Public Client Portal'
             )
         except Exception:
@@ -1264,3 +1376,258 @@ def public_agreement_sign(request, public_token):
         })
 
     return JsonResponse({'success': False, 'error': 'Invalid request method.'}, status=405)
+
+
+@login_required
+@page_permission_required('agreements')
+def agreement_upload_signed(request, agreement_id):
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'Invalid request method.'}, status=405)
+
+    org = request.user.profile.organization
+    agreement = get_object_or_404(Agreement, id=agreement_id, organization=org)
+    from core.utils import log_audit_event
+
+    signed_file = request.FILES.get('signed_document')
+    signed_by_name = request.POST.get('signed_by_name', '').strip() or agreement.client_name
+    signed_by_email = request.POST.get('signed_by_email', '').strip() or agreement.client_email
+    activate_now = request.POST.get('activate_immediately') == '1'
+
+    if not signed_file and not agreement.signed_document:
+        return JsonResponse({'success': False, 'error': 'Signed document file is required.'}, status=400)
+
+    if signed_file:
+        agreement.signed_document = signed_file
+    agreement.signed_by_name = signed_by_name
+    agreement.signed_by_email = signed_by_email
+    agreement.signed_at = agreement.signed_at or timezone.now()
+    agreement.status = 'Active' if activate_now else 'Signed'
+    agreement.save()
+
+    latest_ver = agreement.versions.order_by('-version_number').first()
+    next_ver = (latest_ver.version_number + 1) if latest_ver else (agreement.version or 1)
+    AgreementVersion.objects.create(
+        agreement=agreement,
+        version_number=next_ver,
+        snapshot_json=json.dumps({
+            'status': agreement.status,
+            'signed_at': str(agreement.signed_at),
+            'signed_by_name': agreement.signed_by_name,
+        }),
+        created_by=request.user,
+        change_summary='Signed agreement copy uploaded'
+    )
+    log_audit_event(request, 'update', 'Agreement', agreement, f"Uploaded signed document for {agreement.agreement_number} -> {agreement.status}")
+
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.content_type == 'application/json':
+        return JsonResponse({'success': True, 'status': agreement.status, 'agreement_id': agreement.id})
+    messages.success(request, f"Signed copy uploaded for {agreement.agreement_number}.")
+    return redirect('agreements')
+
+
+@login_required
+@page_permission_required('agreements')
+def agreement_activate_project(request, agreement_id):
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'Invalid request method.'}, status=405)
+
+    org = request.user.profile.organization
+    agreement = get_object_or_404(Agreement, id=agreement_id, organization=org)
+    from core.utils import log_audit_event
+
+    if agreement.status not in ('Signed', 'Active', 'Completed'):
+        return JsonResponse({'success': False, 'error': 'Agreement must be Signed or Active before activating a project.'}, status=400)
+
+    # Reuse existing linked project without creating duplicates
+    project = agreement.project
+    created = False
+    if not project:
+        default_status = ProjectStatus.objects.filter(organization=org).order_by('position', 'id').first()
+        linked_quotation = agreement.quotation
+        project = Task.objects.create(
+            organization=org,
+            lead=agreement.lead,
+            category=agreement.service,
+            quotation=linked_quotation,
+            agreement=agreement,
+            title=agreement.project_name or f"{agreement.company_name or agreement.client_name} - {agreement.agreement_type}",
+            description=agreement.scope_of_work or '',
+            budget=agreement.total_value or Decimal('0.00'),
+            start_date=agreement.start_date,
+            due_date=agreement.end_date,
+            status=default_status,
+            project_manager=request.user.profile,
+        )
+        agreement.project = project
+        created = True
+    else:
+        if not project.agreement_id:
+            project.agreement = agreement
+            project.save(update_fields=['agreement'])
+
+    if agreement.status == 'Signed':
+        agreement.status = 'Active'
+    agreement.save()
+
+    log_audit_event(
+        request,
+        'create' if created else 'update',
+        'Agreement',
+        agreement,
+        f"{'Created' if created else 'Activated existing'} project #{project.id} ({project.title}) from {agreement.agreement_number}"
+    )
+
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.content_type == 'application/json':
+        return JsonResponse({'success': True, 'project_id': project.id, 'created': created, 'status': agreement.status})
+    messages.success(request, f"Project '{project.title}' {'created' if created else 'activated'} from {agreement.agreement_number}.")
+    return redirect('project_detail', project_id=project.id)
+
+
+@login_required
+@page_permission_required('agreements')
+def agreement_create_invoice(request, agreement_id):
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'Invalid request method.'}, status=405)
+
+    org = request.user.profile.organization
+    agreement = get_object_or_404(Agreement, id=agreement_id, organization=org)
+    from finance.models import Invoice, InvoiceItem
+    from core.utils import log_audit_event
+
+    data = json.loads(request.body) if request.content_type == 'application/json' else request.POST
+
+    milestone_name = (data.get('milestone_name') or '').strip() or f"Milestone Billing - {agreement.project_name or agreement.agreement_number}"
+    raw_amount = data.get('amount')
+    raw_percentage = data.get('percentage')
+    tax_pct = Decimal(str(data.get('tax_percentage') or '0.00'))
+
+    total_val = Decimal(str(agreement.total_value or '0.00'))
+    if raw_amount is not None and str(raw_amount).strip() != '':
+        base_amount = Decimal(str(raw_amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    elif raw_percentage is not None and str(raw_percentage).strip() != '':
+        pct = Decimal(str(raw_percentage))
+        base_amount = (total_val * pct / Decimal('100')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    else:
+        adv = Decimal(str(agreement.advance_payment or '0.00'))
+        base_amount = adv if adv > Decimal('0.00') else total_val
+
+    if base_amount <= Decimal('0.00'):
+        return JsonResponse({'success': False, 'error': 'Invoice amount must be greater than zero.'}, status=400)
+
+    tax_amount = (base_amount * tax_pct / Decimal('100')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    grand_total = (base_amount + tax_amount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+    inv_date_str = data.get('invoice_date')
+    due_date_str = data.get('due_date')
+    inv_date = datetime.strptime(inv_date_str, '%Y-%m-%d').date() if inv_date_str else timezone.now().date()
+    due_date = datetime.strptime(due_date_str, '%Y-%m-%d').date() if due_date_str else (inv_date + timedelta(days=15))
+
+    year = inv_date.year
+    prefix = f"INV-{year}-"
+    existing_nums = Invoice.objects.filter(invoice_number__startswith=prefix).values_list('invoice_number', flat=True)
+    max_seq = 0
+    for num in existing_nums:
+        try:
+            seq = int(num.split('-')[-1])
+            if seq > max_seq:
+                max_seq = seq
+        except (ValueError, IndexError):
+            pass
+    invoice_number = f"{prefix}{max_seq + 1:04d}"
+
+    linked_quotation = agreement.quotation
+    invoice = Invoice.objects.create(
+        organization=org,
+        lead=agreement.lead,
+        project=agreement.project,
+        quotation=linked_quotation,
+        agreement=agreement,
+        customer_name=agreement.client_name or (agreement.lead.name if agreement.lead else ''),
+        company_name=agreement.company_name or (agreement.lead.company if agreement.lead else ''),
+        phone_number=agreement.client_phone or '',
+        email_address=agreement.client_email or '',
+        billing_address=agreement.client_address or '',
+        gst_number=agreement.gstin or '',
+        invoice_number=invoice_number,
+        invoice_date=inv_date,
+        due_date=due_date,
+        status='Pending',
+        currency='INR',
+        subtotal=base_amount,
+        total_tax=tax_amount,
+        grand_total=grand_total,
+        amount_paid=Decimal('0.00'),
+        initial_amount_paid=Decimal('0.00'),
+        balance_due=grand_total,
+        notes=f"Generated from Agreement {agreement.agreement_number}",
+    )
+
+    InvoiceItem.objects.create(
+        invoice=invoice,
+        product_name=milestone_name,
+        description=f"Agreement {agreement.agreement_number}",
+        quantity=Decimal('1.00'),
+        unit_price=base_amount,
+        tax_percentage=tax_pct,
+        discount_amount=Decimal('0.00'),
+        line_total=grand_total,
+    )
+
+    log_audit_event(request, 'create', 'Invoice', invoice, f"Created invoice {invoice.invoice_number} (₹{grand_total}) from Agreement {agreement.agreement_number}")
+
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.content_type == 'application/json':
+        return JsonResponse({
+            'success': True,
+            'invoice_id': invoice.id,
+            'invoice_number': invoice.invoice_number,
+            'grand_total': str(invoice.grand_total),
+        })
+    messages.success(request, f"Invoice {invoice.invoice_number} created from {agreement.agreement_number}.")
+    return redirect('invoice_detail', invoice_id=invoice.id)
+
+
+@login_required
+@page_permission_required('agreements')
+def agreement_pdf_view(request, agreement_id):
+    org = request.user.profile.organization
+    agreement = get_object_or_404(Agreement, id=agreement_id, organization=org)
+    from finance.models import DocumentSettings
+    from finance.document_services import build_document_variable_context, render_document_variables, generate_pdf_bytes
+
+    doc_settings = DocumentSettings.objects.filter(organization=org).first()
+    context = {
+        'agreement': agreement,
+        'organization': org,
+        'doc_settings': doc_settings,
+    }
+    try:
+        html_content = render_to_string('agreement_print.html', context, request=request)
+    except Exception:
+        var_ctx = build_document_variable_context(doc_settings, agreement=agreement)
+        scope_rendered = render_document_variables(agreement.scope_of_work or '', var_ctx)
+        company_title = (doc_settings.company_name if doc_settings else org.name) or 'Xenotrix Technologies'
+        html_content = f"""
+        <html><head><meta charset="utf-8"><style>
+        body {{ font-family: Helvetica, Arial, sans-serif; font-size: 12px; color: #1e293b; }}
+        h1 {{ font-size: 18px; color: #0f172a; }}
+        .meta {{ margin-bottom: 16px; }}
+        </style></head><body>
+        <h1>{company_title} — Agreement {agreement.agreement_number}</h1>
+        <div class="meta">
+            <p><strong>Client:</strong> {agreement.client_name} ({agreement.company_name or ''})</p>
+            <p><strong>Project:</strong> {agreement.project_name or agreement.agreement_type}</p>
+            <p><strong>Total Value:</strong> INR {agreement.total_value}</p>
+            <p><strong>Term:</strong> {agreement.start_date} to {agreement.end_date}</p>
+        </div>
+        <div>{scope_rendered}</div>
+        </body></html>
+        """
+
+    pdf_bytes = generate_pdf_bytes(html_content)
+    if not pdf_bytes:
+        return HttpResponse('PDF generation unavailable.', status=500)
+
+    response = HttpResponse(pdf_bytes, content_type='application/pdf')
+    disposition = 'attachment' if request.GET.get('download') == '1' else 'inline'
+    response['Content-Disposition'] = f'{disposition}; filename="{agreement.agreement_number}.pdf"'
+    return response

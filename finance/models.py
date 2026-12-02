@@ -210,10 +210,17 @@ class DocumentSettings(models.Model):
     
     default_currency = models.CharField(max_length=10, default='INR')
     default_tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0.00)
+    default_gst_type = models.CharField(max_length=20, choices=[('none', 'None'), ('cgst_sgst', 'CGST + SGST'), ('igst', 'IGST')], default='cgst_sgst')
+    legal_name = models.CharField(max_length=255, blank=True, null=True)
     quotation_prefix = models.CharField(max_length=20, default='XT-QT')
     agreement_prefix = models.CharField(max_length=20, default='XT-AGR')
+    proposal_prefix = models.CharField(max_length=20, default='XT-PRO')
     next_quotation_number = models.IntegerField(default=1)
     next_agreement_number = models.IntegerField(default=1)
+    numbering_reset = models.CharField(max_length=20, choices=[('never', 'Never'), ('calendar_year', 'Calendar Year'), ('financial_year', 'Financial Year')], default='calendar_year')
+    last_reset_year = models.IntegerField(blank=True, null=True)
+    require_quotation_approval = models.BooleanField(default=False)
+    require_agreement_approval = models.BooleanField(default=False)
     
     LOGO_CHOICES = [
         ('asset', 'Default Xenotrix Logo (static/images/xenotrix.png)'),
@@ -294,8 +301,12 @@ class DocumentTemplate(models.Model):
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True, null=True)
     content_json = models.TextField(default='{}')
+    header_html = models.TextField(blank=True, null=True)
+    footer_html = models.TextField(blank=True, null=True)
+    version = models.IntegerField(default=1)
     is_default = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
+    is_archived = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -310,12 +321,17 @@ class DocumentTemplate(models.Model):
 class Quotation(models.Model):
     STATUS_CHOICES = [
         ('Draft', 'Draft'),
+        ('Pending Internal Approval', 'Pending Internal Approval'),
+        ('Approved', 'Approved'),
         ('Sent', 'Sent'),
         ('Viewed', 'Viewed'),
+        ('Under Negotiation', 'Under Negotiation'),
+        ('Revision Required', 'Revision Required'),
         ('Accepted', 'Accepted'),
         ('Rejected', 'Rejected'),
         ('Expired', 'Expired'),
         ('Cancelled', 'Cancelled'),
+        ('Archived', 'Archived'),
     ]
 
     TEMPLATE_CHOICES = [
@@ -350,7 +366,10 @@ class Quotation(models.Model):
     salesperson = models.CharField(max_length=255, blank=True, null=True)
     currency = models.CharField(max_length=10, default='INR')
     payment_terms_summary = models.CharField(max_length=255, blank=True, null=True, default='50% Advance / 50% Completion')
+    reference_number = models.CharField(max_length=100, blank=True, null=True)
     notes = models.TextField(blank=True, null=True)
+    internal_notes = models.TextField(blank=True, null=True)
+    revision_notes = models.TextField(blank=True, null=True)
     template_style = models.CharField(max_length=50, choices=TEMPLATE_CHOICES, default='default')
     
     # Dynamic Section Text Fields
@@ -370,9 +389,20 @@ class Quotation(models.Model):
     discount_type = models.CharField(max_length=20, default='fixed')  # 'fixed' or 'percentage'
     discount_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0.00)
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    tax_mode = models.CharField(max_length=20, choices=[('exclusive', 'Tax Exclusive'), ('inclusive', 'Tax Inclusive')], default='exclusive')
+    gst_type = models.CharField(max_length=20, choices=[('none', 'None'), ('cgst_sgst', 'CGST + SGST'), ('igst', 'IGST')], default='none')
     tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0.00)
     tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    cgst_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    sgst_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    igst_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    additional_charges = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    advance_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     grand_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    approved_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name='approved_quotations')
+    approved_at = models.DateTimeField(blank=True, null=True)
+    sent_at = models.DateTimeField(blank=True, null=True)
+    is_archived = models.BooleanField(default=False)
     
     one_time_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     monthly_recurring_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -602,6 +632,7 @@ class Invoice(models.Model):
     lead = models.ForeignKey('leads.Lead', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
     project = models.ForeignKey('activities.Task', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
     quotation = models.ForeignKey('finance.Quotation', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
+    agreement = models.ForeignKey('projects.Agreement', on_delete=models.SET_NULL, null=True, blank=True, related_name='invoices')
     customer_name = models.CharField(max_length=255)
     company_name = models.CharField(max_length=255, blank=True, null=True)
     phone_number = models.CharField(max_length=50, blank=True, null=True)

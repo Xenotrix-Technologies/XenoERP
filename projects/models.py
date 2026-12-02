@@ -38,11 +38,17 @@ class ProjectStatus(models.Model, StatusStyleMixin):
 class Agreement(models.Model):
     STATUS_CHOICES = [
         ('Draft', 'Draft'),
+        ('Internal Review', 'Internal Review'),
+        ('Approved', 'Approved'),
         ('Sent', 'Sent'),
+        ('Sent to Client', 'Sent to Client'),
         ('Viewed', 'Viewed'),
+        ('Client Review', 'Client Review'),
+        ('Revision Requested', 'Revision Requested'),
         ('Pending Signature', 'Pending Signature'),
         ('Signed', 'Signed'),
         ('Active', 'Active'),
+        ('Completed', 'Completed'),
         ('Expired', 'Expired'),
         ('Terminated', 'Terminated'),
         ('Cancelled', 'Cancelled'),
@@ -99,6 +105,14 @@ class Agreement(models.Model):
     status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='Draft')
     public_token = models.CharField(max_length=64, unique=True, blank=True, null=True)
     version = models.IntegerField(default=1)
+    prepared_by = models.ForeignKey('core.UserProfile', on_delete=models.SET_NULL, null=True, blank=True, related_name='prepared_agreements')
+    authorized_signatory = models.CharField(max_length=255, blank=True, null=True)
+    approved_by = models.ForeignKey('core.UserProfile', on_delete=models.SET_NULL, null=True, blank=True, related_name='approved_agreements')
+    approved_at = models.DateTimeField(blank=True, null=True)
+    sent_at = models.DateTimeField(blank=True, null=True)
+    signed_document = models.FileField(upload_to='signed_agreements/', blank=True, null=True)
+    revision_notes = models.TextField(blank=True, null=True)
+    is_archived = models.BooleanField(default=False)
 
     signature_type = models.CharField(max_length=50, blank=True, null=True)
     signature_data = models.TextField(blank=True, null=True)

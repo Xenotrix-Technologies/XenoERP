@@ -65,131 +65,26 @@ def get_or_create_document_settings(organization):
     return settings
 
 
+from .document_services import (
+    allocate_document_number,
+    recalculate_quotation_totals_v2,
+    build_document_variable_context,
+    render_document_variables,
+    validate_template_variables,
+    generate_pdf_bytes,
+)
+
+
 def generate_next_quotation_number(organization):
-    settings = get_or_create_document_settings(organization)
-    year = datetime.now().year
-    prefix = settings.quotation_prefix or 'XT-QT'
-    
-    count = Quotation.objects.filter(organization=organization).count() + 1
-    num_str = f"{count:04d}"
-    candidate = f"{prefix}-{year}-{num_str}"
-    
-    while Quotation.objects.filter(quotation_number=candidate).exists():
-        count += 1
-        num_str = f"{count:04d}"
-        candidate = f"{prefix}-{year}-{num_str}"
-        
-    return candidate
+    return allocate_document_number(organization, 'quotation')
 
 
 def generate_next_agreement_number(organization):
-    settings = get_or_create_document_settings(organization)
-    year = datetime.now().year
-    prefix = settings.agreement_prefix or 'XT-AGR'
-    
-    count = Agreement.objects.filter(organization=organization).count() + 1
-    num_str = f"{count:04d}"
-    candidate = f"{prefix}-{year}-{num_str}"
-    
-    while Agreement.objects.filter(agreement_number=candidate).exists():
-        count += 1
-        num_str = f"{count:04d}"
-        candidate = f"{prefix}-{year}-{num_str}"
-        
-    return candidate
+    return allocate_document_number(organization, 'agreement')
 
 
 def recalculate_quotation_totals(quotation):
-    items = quotation.items.filter(is_optional=False)
-    
-    subtotal = Decimal('0.00')
-    item_discount_sum = Decimal('0.00')
-    item_tax_sum = Decimal('0.00')
-    
-    one_time = Decimal('0.00')
-    monthly = Decimal('0.00')
-    yearly = Decimal('0.00')
-
-    for item in items:
-        qty = Decimal(str(item.quantity or 1.00))
-        price = Decimal(str(item.unit_price or 0.00))
-        disc_val = Decimal(str(item.discount or 0.00))
-        tax_pct = Decimal(str(item.tax_rate or 0.00))
-
-        line_base = qty * price
-        
-        if getattr(item, 'discount_type', 'fixed') in ['percentage', 'percent'] and disc_val > 0:
-            line_disc = (line_base * disc_val) / Decimal('100.00')
-        else:
-            line_disc = disc_val
-
-        line_after_disc = max(Decimal('0.00'), line_base - line_disc)
-        line_tax = (line_after_disc * tax_pct) / Decimal('100.00')
-        line_total = line_after_disc + line_tax
-
-        item.line_total = line_total
-        item.save()
-
-        subtotal += line_base
-        item_discount_sum += line_disc
-        item_tax_sum += line_tax
-
-        ptype = (item.pricing_type or 'fixed').lower()
-        if ptype in ['monthly']:
-            monthly += line_total
-        elif ptype in ['yearly']:
-            yearly += line_total
-        else:
-            one_time += line_total
-
-    # Package prices if any (legacy compatibility)
-    for pkg in quotation.packages.all():
-        pkg_price = Decimal(str(pkg.price or 0.00))
-        if pkg.billing_frequency and pkg.billing_frequency.lower() == 'monthly':
-            monthly += pkg_price
-        elif pkg.billing_frequency and pkg.billing_frequency.lower() == 'yearly':
-            yearly += pkg_price
-        else:
-            one_time += pkg_price
-        subtotal += pkg_price
-
-    # Overall Quotation Discount & Tax
-    q_disc_type = quotation.discount_type or 'fixed'
-    q_disc_rate = Decimal(str(quotation.discount_rate or 0.00))
-    q_disc_amt = Decimal(str(quotation.discount_amount or 0.00))
-    
-    if q_disc_type in ['percentage', 'percent'] and q_disc_rate > 0:
-        total_discount = item_discount_sum + max(Decimal('0.00'), ((subtotal - item_discount_sum) * q_disc_rate / Decimal('100.00')))
-    elif q_disc_amt > 0:
-        total_discount = max(item_discount_sum, q_disc_amt)
-    else:
-        total_discount = item_discount_sum
-
-    tax_rate = Decimal(str(quotation.tax_rate or 0.00))
-    taxable_amount = max(Decimal('0.00'), subtotal - total_discount)
-    if tax_rate > 0:
-        total_tax = (taxable_amount * tax_rate) / Decimal('100.00')
-    else:
-        total_tax = item_tax_sum
-
-    grand_total = max(Decimal('0.00'), taxable_amount + total_tax)
-
-    quotation.subtotal = subtotal
-    quotation.discount_amount = total_discount
-    quotation.tax_amount = total_tax
-    quotation.grand_total = grand_total
-    quotation.one_time_total = one_time
-    quotation.monthly_recurring_total = monthly
-    quotation.yearly_recurring_total = yearly
-    quotation.save()
-
-    # Automatically keep payment stages synced with grand total
-    for stage in quotation.payment_stages.all():
-        if stage.percentage and stage.percentage > 0:
-            stage.amount = (grand_total * Decimal(str(stage.percentage))) / Decimal('100.00')
-            stage.save(update_fields=['amount'])
-
-    return quotation
+    return recalculate_quotation_totals_v2(quotation)
 
 
 def create_quotation_activity(quotation, user, activity_type, description, request=None):
@@ -248,7 +143,7 @@ def create_quotation_version_snapshot(quotation, user, summary="Saved version"):
         quotation=quotation,
         version_number=quotation.version,
         data_snapshot_json=json.dumps(snapshot, default=str),
-        created_by=user.user if user else None,
+        created_by=getattr(user, 'user', user) if user else None,
         change_summary=summary
     )
 
@@ -324,15 +219,21 @@ def quotation_list(request):
         status__in=['Draft', 'Sent', 'Viewed']
     ).update(status='Expired')
 
-    quotations = Quotation.objects.filter(organization=org).order_by('-created_at')
+    quotations = Quotation.objects.filter(organization=org).select_related('lead', 'project', 'prepared_by__user').order_by('-created_at')
+    if request.GET.get('show_archived') != 'true':
+        quotations = quotations.filter(is_archived=False)
 
     search_q = request.GET.get('search', '').strip()
     status_filter = request.GET.get('status', '').strip()
+    date_from = request.GET.get('date_from', '').strip()
+    date_to = request.GET.get('date_to', '').strip()
+    salesperson_filter = request.GET.get('salesperson', '').strip()
 
     if search_q:
         quotations = quotations.filter(
             Q(quotation_number__icontains=search_q) |
             Q(project_title__icontains=search_q) |
+            Q(project__title__icontains=search_q) |
             Q(client_name__icontains=search_q) |
             Q(company_name__icontains=search_q) |
             Q(email__icontains=search_q) |
@@ -341,17 +242,26 @@ def quotation_list(request):
 
     if status_filter:
         quotations = quotations.filter(status=status_filter)
+    if date_from:
+        quotations = quotations.filter(date__gte=date_from)
+    if date_to:
+        quotations = quotations.filter(date__lte=date_to)
+    if salesperson_filter:
+        quotations = quotations.filter(salesperson__icontains=salesperson_filter)
 
-    all_qs = Quotation.objects.filter(organization=org)
+    all_qs = Quotation.objects.filter(organization=org, is_archived=False)
     total_count = all_qs.count()
     draft_count = all_qs.filter(status='Draft').count()
+    pending_approval_count = all_qs.filter(status='Pending Internal Approval').count()
     sent_count = all_qs.filter(status='Sent').count()
     viewed_count = all_qs.filter(status='Viewed').count()
     accepted_count = all_qs.filter(status='Accepted').count()
     rejected_count = all_qs.filter(status='Rejected').count()
     expired_count = all_qs.filter(status='Expired').count()
 
-    total_quoted_val = all_qs.aggregate(total=Sum('grand_total'))['total'] or Decimal('0.00')
+    total_quoted_val = all_qs.exclude(status__in=['Cancelled', 'Archived']).aggregate(total=Sum('grand_total'))['total'] or Decimal('0.00')
+    accepted_quoted_val = all_qs.filter(status='Accepted').aggregate(total=Sum('grand_total'))['total'] or Decimal('0.00')
+    conversion_rate = round((accepted_count / total_count) * 100, 1) if total_count > 0 else 0.0
 
     doc_settings = get_or_create_document_settings(org)
 
@@ -361,12 +271,15 @@ def quotation_list(request):
         'status_filter': status_filter,
         'total_count': total_count,
         'draft_count': draft_count,
+        'pending_approval_count': pending_approval_count,
         'sent_count': sent_count,
         'viewed_count': viewed_count,
         'accepted_count': accepted_count,
         'rejected_count': rejected_count,
         'expired_count': expired_count,
         'total_quoted_val': total_quoted_val,
+        'accepted_quoted_val': accepted_quoted_val,
+        'conversion_rate': conversion_rate,
         'doc_settings': doc_settings,
         'profile': profile,
     }
@@ -415,25 +328,27 @@ def quotation_create(request):
                 lead=lead_fk,
                 project=project_fk,
                 project_title=data.get('project_title', 'Project Proposal'),
-                client_name=data.get('client_name', 'Unnamed Client'),
-                company_name=data.get('company_name', ''),
-                email=data.get('email', ''),
-                phone=data.get('phone', ''),
-                alt_phone=data.get('alt_phone', ''),
-                address=data.get('address', ''),
+                client_name=(data.get('client_name') or (lead_fk.name if lead_fk else '') or 'Unnamed Client'),
+                company_name=(data.get('company_name') or (lead_fk.company if lead_fk else '') or ''),
+                email=(data.get('email') or (lead_fk.email if lead_fk else '') or ''),
+                phone=(data.get('phone') or (lead_fk.phone_number if lead_fk else '') or ''),
+                alt_phone=(data.get('alt_phone') or (lead_fk.alt_phone_number if lead_fk else '') or ''),
+                address=(data.get('address') or (lead_fk.address if lead_fk else '') or ''),
                 city=data.get('city', ''),
                 state=data.get('state', ''),
                 country=data.get('country', 'India'),
-                gstin=data.get('gstin', ''),
-                contact_person=data.get('contact_person', ''),
-                lead_source=data.get('lead_source', ''),
+                gstin=(data.get('gstin') or (lead_fk.gstin if lead_fk else '') or ''),
+                contact_person=(data.get('contact_person') or (lead_fk.name if lead_fk else '') or ''),
+                lead_source=(data.get('lead_source') or (lead_fk.lead_source if lead_fk else '') or ''),
                 date=data.get('date') or timezone.now().date(),
                 valid_until=valid_until_dt,
                 prepared_by=profile,
                 salesperson=data.get('salesperson', profile.user.get_full_name() or profile.user.username),
                 currency=data.get('currency', doc_settings.default_currency),
                 payment_terms_summary=data.get('payment_terms_summary', '50% Advance / 50% Completion'),
+                reference_number=data.get('reference_number', '') or None,
                 notes=data.get('notes', ''),
+                internal_notes=data.get('internal_notes', ''),
                 template_style=data.get('template_style', 'default'),
                 objective_text=data.get('objective_text', ''),
                 deliverables_summary_text=data.get('deliverables_summary_text', ''),
@@ -444,7 +359,11 @@ def quotation_create(request):
                 discount_type=data.get('discount_type', 'fixed'),
                 discount_rate=Decimal(str(data.get('discount_rate', 0))),
                 discount_amount=Decimal(str(data.get('discount_amount', 0))),
+                tax_mode=data.get('tax_mode', 'exclusive'),
+                gst_type=data.get('gst_type', getattr(doc_settings, 'default_gst_type', 'none')),
                 tax_rate=Decimal(str(data.get('tax_rate', 0))),
+                additional_charges=Decimal(str(data.get('additional_charges', 0))),
+                advance_amount=Decimal(str(data.get('advance_amount', 0))),
                 status=data.get('status', 'Draft'),
             )
 
@@ -598,8 +517,8 @@ def quotation_edit(request, quotation_id):
         try:
             data = json.loads(request.body) if request.content_type == 'application/json' else request.POST
 
-            if quotation.status == 'Accepted':
-                return JsonResponse({'success': False, 'error': 'Accepted quotations cannot be edited. Please create a revision or convert to agreement.'}, status=400)
+            if quotation.status in ('Accepted', 'Sent', 'Viewed', 'Approved'):
+                return JsonResponse({'success': False, 'error': f'{quotation.status} quotations cannot be silently overwritten. Please create a new revision.'}, status=400)
 
             if data.get('lead_id'):
                 quotation.lead = Lead.objects.filter(organization=org, id=data.get('lead_id')).first()
@@ -911,7 +830,7 @@ def quotation_duplicate(request, quotation_id):
 
 
 @login_required
-@page_permission_required('agreements')
+@page_permission_required('quotations')
 def quotation_update_status(request, quotation_id):
     profile = get_user_profile(request.user)
     org = profile.organization
@@ -922,14 +841,129 @@ def quotation_update_status(request, quotation_id):
         new_status = data.get('status')
 
         if new_status in dict(Quotation.STATUS_CHOICES):
+            role_lower = (profile.role or '').lower()
+            is_approver = request.user.is_superuser or any(r in role_lower for r in ['admin', 'manager'])
+            if new_status in ('Approved', 'Accepted', 'Cancelled') and not is_approver:
+                return JsonResponse({'success': False, 'error': 'Only authorized managers/admins can approve, accept, or cancel quotations.'}, status=403)
+
             old_status = quotation.status
             quotation.status = new_status
+            if new_status == 'Approved':
+                quotation.approved_by = profile
+                quotation.approved_at = timezone.now()
+            elif new_status == 'Accepted':
+                quotation.accepted_at = timezone.now()
+            elif new_status == 'Sent':
+                quotation.sent_at = timezone.now()
+            elif new_status == 'Archived':
+                quotation.is_archived = True
             quotation.save()
             create_quotation_activity(quotation, profile, 'Status Changed', f'Status changed from {old_status} to {new_status}.', request)
+            from core.utils import log_audit_event
+            log_audit_event(request, f'QUOTATION_STATUS_{new_status.upper().replace(" ", "_")}', 'quotations', quotation, f"{old_status} -> {new_status}")
 
             return JsonResponse({'success': True, 'new_status': new_status})
 
     return JsonResponse({'success': False, 'error': 'Invalid status update request.'}, status=400)
+
+
+@login_required
+@page_permission_required('quotations')
+def quotation_create_revision(request, quotation_id):
+    """Create a new editable revision of an issued/sent/accepted quotation while preserving the previous snapshot."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=405)
+    profile = get_user_profile(request.user)
+    org = profile.organization
+    quotation = get_object_or_404(Quotation, organization=org, id=quotation_id)
+
+    create_quotation_version_snapshot(quotation, request.user, summary=f"Snapshot before revision v{quotation.version + 1}")
+    quotation.version += 1
+    quotation.status = 'Draft'
+    quotation.revision_notes = (request.POST.get('revision_notes') or '').strip() or quotation.revision_notes
+    quotation.save(update_fields=['version', 'status', 'revision_notes', 'updated_at'])
+    create_quotation_activity(quotation, profile, 'Revision Created', f'Created revision v{quotation.version}.', request)
+    from core.utils import log_audit_event
+    log_audit_event(request, 'QUOTATION_REVISION', 'quotations', quotation, f"Revision v{quotation.version} created")
+
+    return JsonResponse({'success': True, 'version': quotation.version, 'status': quotation.status})
+
+
+@login_required
+@page_permission_required('quotations')
+def quotation_send_email(request, quotation_id):
+    """Send quotation email to client and record truthful dispatch log."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=405)
+    profile = get_user_profile(request.user)
+    org = profile.organization
+    quotation = get_object_or_404(Quotation, organization=org, id=quotation_id)
+    to_email = (request.POST.get('to_email') or quotation.email or '').strip()
+    if not to_email:
+        return JsonResponse({'success': False, 'error': 'Recipient email is required.'}, status=400)
+
+    from django.core.mail import send_mail
+    from django.conf import settings as dj_settings
+    doc_settings = get_or_create_document_settings(org)
+    subject = request.POST.get('subject') or f"Quotation {quotation.quotation_number} from {doc_settings.company_name}"
+    body = request.POST.get('message') or (
+        f"Dear {quotation.client_name},\n\n"
+        f"Please find your quotation {quotation.quotation_number} (Grand Total: {quotation.currency} {quotation.grand_total:.2f}).\n"
+        f"View online: /quotation/view/{quotation.public_token}/\n\nRegards,\n{doc_settings.company_name}"
+    )
+    send_mail(subject, body, getattr(dj_settings, 'DEFAULT_FROM_EMAIL', 'noreply@xenocrm.com'), [to_email], fail_silently=False)
+
+    quotation.status = 'Sent'
+    quotation.sent_at = timezone.now()
+    quotation.save(update_fields=['status', 'sent_at', 'updated_at'])
+    create_quotation_activity(quotation, profile, 'Email Dispatched', f'Quotation email dispatched to {to_email}.', request)
+    return JsonResponse({'success': True, 'status': quotation.status, 'message': f'Email dispatched to {to_email}.'})
+
+
+@login_required
+@page_permission_required('quotations')
+def quotation_pdf_view(request, quotation_id):
+    """Generate and serve a branded PDF for a quotation."""
+    profile = get_user_profile(request.user)
+    org = profile.organization
+    quotation = get_object_or_404(Quotation, organization=org, id=quotation_id)
+    doc_settings = get_or_create_document_settings(org)
+
+    items_rows = "".join([
+        f"<tr><td>{it.title}</td><td>{it.quantity} {it.unit}</td><td>{it.unit_price:.2f}</td><td>{it.discount:.2f}</td><td>{it.tax_rate:.1f}%</td><td>{it.line_total:.2f}</td></tr>"
+        for it in quotation.items.all()
+    ])
+    html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+    body {{ font-family: Helvetica, Arial, sans-serif; font-size: 11px; color: #1e293b; }}
+    .hdr {{ border-bottom: 2px solid #0053db; padding-bottom: 10px; margin-bottom: 16px; }}
+    h1 {{ color: #0053db; margin: 0; font-size: 18px; }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 12px; }}
+    th, td {{ border: 1px solid #cbd5e1; padding: 6px; text-align: left; }}
+    th {{ background: #f1f5f9; }}
+    .totals {{ margin-top: 14px; text-align: right; }}
+    </style></head><body>
+    <div class="hdr"><h1>{doc_settings.legal_name or doc_settings.company_name}</h1>
+    <div>{doc_settings.address} | {doc_settings.email} | GSTIN: {doc_settings.gstin or ''}</div></div>
+    <h2>QUOTATION: {quotation.quotation_number} (v{quotation.version})</h2>
+    <p><strong>Client:</strong> {quotation.client_name} ({quotation.company_name or ''})<br>
+    <strong>Project:</strong> {quotation.project.title if quotation.project else quotation.project_title}<br>
+    <strong>Date:</strong> {quotation.date} | <strong>Valid Until:</strong> {quotation.valid_until}</p>
+    <table><thead><tr><th>Item</th><th>Qty</th><th>Unit Price</th><th>Discount</th><th>Tax %</th><th>Line Total</th></tr></thead>
+    <tbody>{items_rows}</tbody></table>
+    <div class="totals">
+    <p>Subtotal: {quotation.currency} {quotation.subtotal:.2f}<br>
+    Discount: {quotation.currency} {quotation.discount_amount:.2f}<br>
+    CGST: {quotation.currency} {quotation.cgst_amount:.2f} | SGST: {quotation.currency} {quotation.sgst_amount:.2f} | IGST: {quotation.currency} {quotation.igst_amount:.2f}<br>
+    <strong>Grand Total: {quotation.currency} {quotation.grand_total:.2f}</strong></p>
+    </div>
+    <p><small>{doc_settings.footer_text}</small></p></body></html>"""
+
+    pdf_bytes = generate_pdf_bytes(html)
+    if not pdf_bytes:
+        return HttpResponse(html, content_type='text/html')
+    resp = HttpResponse(pdf_bytes, content_type='application/pdf')
+    resp['Content-Disposition'] = f'attachment; filename="{quotation.quotation_number}.pdf"'
+    return resp
 
 
 @login_required
@@ -1225,8 +1259,19 @@ def document_settings_view(request):
                 pass
         
         settings_obj.default_currency = request.POST.get('default_currency', settings_obj.default_currency)
+        if request.POST.get('default_tax_rate') not in (None, ''):
+            try:
+                settings_obj.default_tax_rate = Decimal(str(request.POST.get('default_tax_rate')))
+            except Exception:
+                pass
+        settings_obj.default_gst_type = request.POST.get('default_gst_type', settings_obj.default_gst_type)
+        settings_obj.legal_name = request.POST.get('legal_name', settings_obj.legal_name)
         settings_obj.quotation_prefix = request.POST.get('quotation_prefix', settings_obj.quotation_prefix)
         settings_obj.agreement_prefix = request.POST.get('agreement_prefix', settings_obj.agreement_prefix)
+        settings_obj.proposal_prefix = request.POST.get('proposal_prefix', settings_obj.proposal_prefix)
+        settings_obj.numbering_reset = request.POST.get('numbering_reset', settings_obj.numbering_reset)
+        settings_obj.require_quotation_approval = request.POST.get('require_quotation_approval') in ['on', 'true', '1']
+        settings_obj.require_agreement_approval = request.POST.get('require_agreement_approval') in ['on', 'true', '1']
         settings_obj.footer_text = request.POST.get('footer_text', settings_obj.footer_text)
         settings_obj.authorized_person_name = request.POST.get('authorized_person_name', settings_obj.authorized_person_name)
 
@@ -1247,6 +1292,8 @@ def document_settings_view(request):
             settings_obj.signature_file = request.FILES.get('signature_file')
 
         settings_obj.save()
+        from core.utils import log_audit_event
+        log_audit_event(request, 'UPDATE_DOCUMENT_SETTINGS', 'documents', settings_obj, 'Updated Document Settings')
         return redirect('document_settings')
 
     context = {
@@ -1261,13 +1308,31 @@ def document_settings_view(request):
 def document_templates_view(request):
     profile = get_user_profile(request.user)
     org = profile.organization
-    templates = DocumentTemplate.objects.filter(organization=org)
+    templates = DocumentTemplate.objects.filter(organization=org, is_archived=False)
 
     if request.method == 'POST':
+        action = request.POST.get('action', 'create')
+        if action == 'archive' and request.POST.get('template_id', '').isdigit():
+            tmpl = get_object_or_404(DocumentTemplate, organization=org, id=int(request.POST['template_id']))
+            tmpl.is_archived = True
+            tmpl.is_active = False
+            tmpl.save(update_fields=['is_archived', 'is_active', 'updated_at'])
+            return redirect('document_templates')
+        if action == 'duplicate' and request.POST.get('template_id', '').isdigit():
+            orig = get_object_or_404(DocumentTemplate, organization=org, id=int(request.POST['template_id']))
+            DocumentTemplate.objects.create(
+                organization=org, category=orig.category, title=f"{orig.title} (Copy)",
+                description=orig.description, content_json=orig.content_json,
+                header_html=orig.header_html, footer_html=orig.footer_html, version=1,
+            )
+            return redirect('document_templates')
+
         cat = request.POST.get('category', 'quotation')
         title = request.POST.get('title')
         desc = request.POST.get('description', '')
         content = request.POST.get('content_json', '{}')
+        header_html = request.POST.get('header_html', '')
+        footer_html = request.POST.get('footer_html', '')
 
         DocumentTemplate.objects.create(
             organization=org,
@@ -1275,6 +1340,8 @@ def document_templates_view(request):
             title=title,
             description=desc,
             content_json=content,
+            header_html=header_html,
+            footer_html=footer_html,
             is_default=bool(request.POST.get('is_default'))
         )
         return redirect('document_templates')
