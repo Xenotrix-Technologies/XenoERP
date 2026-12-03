@@ -3,6 +3,19 @@
 from django.db import migrations, models
 
 
+def _add_field_if_missing(model_name, field_name):
+    def _forwards(apps, schema_editor):
+        model = apps.get_model('campaigns', model_name)
+        table = model._meta.db_table
+        field = model._meta.get_field(field_name)
+        with schema_editor.connection.cursor() as cursor:
+            existing = {col.name for col in schema_editor.connection.introspection.get_table_description(cursor, table)}
+        if field.column not in existing:
+            schema_editor.add_field(model, field)
+
+    return migrations.RunPython(_forwards, migrations.RunPython.noop)
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -10,14 +23,22 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
-            model_name='campaign',
-            name='gst_amount',
-            field=models.DecimalField(decimal_places=2, default=0.0, max_digits=10),
-        ),
-        migrations.AddField(
-            model_name='campaign',
-            name='gst_percentage',
-            field=models.DecimalField(decimal_places=2, default=18.0, max_digits=5),
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                _add_field_if_missing('campaign', 'gst_amount'),
+                _add_field_if_missing('campaign', 'gst_percentage'),
+            ],
+            state_operations=[
+                migrations.AddField(
+                    model_name='campaign',
+                    name='gst_amount',
+                    field=models.DecimalField(decimal_places=2, default=0.0, max_digits=10),
+                ),
+                migrations.AddField(
+                    model_name='campaign',
+                    name='gst_percentage',
+                    field=models.DecimalField(decimal_places=2, default=18.0, max_digits=5),
+                ),
+            ],
         ),
     ]
