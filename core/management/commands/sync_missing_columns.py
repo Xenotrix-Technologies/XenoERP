@@ -17,7 +17,7 @@ def _temporary_default(field):
 
 
 class Command(BaseCommand):
-    help = "Add any missing model columns to existing database tables."
+    help = "Non-destructively create missing tables/M2M tables and add missing columns."
 
     def handle(self, *args, **options):
         with connection.cursor() as cursor:
@@ -30,12 +30,23 @@ class Command(BaseCommand):
                 except Exception:
                     table_columns[table] = set()
 
+        created_tables = 0
         added_count = 0
+
         for model in apps.get_models():
             if not model._meta.managed:
                 continue
             table = model._meta.db_table
+
             if table not in existing_tables:
+                with connection.schema_editor() as schema_editor:
+                    schema_editor.create_model(model)
+                existing_tables.add(table)
+                table_columns[table] = {
+                    f.column for f in model._meta.local_fields if f.column
+                }
+                created_tables += 1
+                self.stdout.write(self.style.SUCCESS(f"Created missing table: {table}"))
                 continue
 
             existing_cols = table_columns.get(table, set())
@@ -68,4 +79,21 @@ class Command(BaseCommand):
                 added_count += 1
                 self.stdout.write(self.style.SUCCESS(f"Added missing column: {table}.{col}"))
 
-        self.stdout.write(f"sync_missing_columns complete. Added {added_count} column(s).")
+        for model in apps.get_models():
+            if not model._meta.managed:
+                continue
+            for m2m in model._meta.local_many_to_many:
+                through = m2m.remote_field.through
+                if through is None or not through._meta.auto_created:
+                    continue
+                m2m_table = through._meta.db_table
+                if m2m_table not in existing_tables:
+                    with connection.schema_editor() as schema_editor:
+                        schema_editor.create_model(through)
+                    existing_tables.add(m2m_table)
+                    created_tables += 1
+                    self.stdout.write(self.style.SUCCESS(f"Created missing M2M table: {m2m_table}"))
+
+        self.stdout.write(
+            f"sync_missing_columns complete. Created {created_tables} table(s), added {added_count} column(s)."
+        )
