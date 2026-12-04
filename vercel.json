@@ -1,4 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "if [ -f manage.py ]; then python3 manage.py collectstatic --noinput; else cd .. && python3 manage.py collectstatic --noinput; fi"
+  "buildCommand": "if [ ! -f manage.py ]; then cd ..; fi; python3 manage.py collectstatic --noinput && python3 manage.py migrate --noinput"
 }

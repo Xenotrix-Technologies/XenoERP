@@ -34,14 +34,9 @@ SECRET_KEY = env('SECRET_KEY', default='django-insecure-8hy1oc1j-%q^tw30p=az*gml
 DEBUG = env('DEBUG', default=True)
 
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['*'])
-ALLOWED_HOSTS.extend(['.onrender.com', '.vercel.app', 'xeno.xenotrix.in', 'www.xeno.xenotrix.in', 'localhost', '127.0.0.1', 'testserver'])
+ALLOWED_HOSTS.extend(['.vercel.app', 'xeno.xenotrix.in', 'www.xeno.xenotrix.in', 'localhost', '127.0.0.1', 'testserver'])
 if DEBUG or '*' in ALLOWED_HOSTS or env.bool('ALLOW_ALL_HOSTS', default=False):
     ALLOWED_HOSTS = ['*']
-
-RENDER_EXTERNAL_HOSTNAME = env('RENDER_EXTERNAL_HOSTNAME', default=None)
-RENDER_EXTERNAL_URL = env('RENDER_EXTERNAL_URL', default=None)
-if RENDER_EXTERNAL_HOSTNAME:
-    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
 VERCEL_URL = env('VERCEL_URL', default=None)
 VERCEL_PROJECT_PRODUCTION_URL = env('VERCEL_PROJECT_PRODUCTION_URL', default=None)
@@ -54,10 +49,6 @@ CSRF_TRUSTED_ORIGINS = [
     'http://xeno.xenotrix.in',
     'https://www.xeno.xenotrix.in',
     'http://www.xeno.xenotrix.in',
-    'https://*.onrender.com',
-    'http://*.onrender.com',
-    'https://onrender.com',
-    'http://onrender.com',
     'https://*.vercel.app',
     'http://*.vercel.app',
 ]
@@ -87,18 +78,6 @@ try:
 except Exception:
     pass
 
-if RENDER_EXTERNAL_HOSTNAME:
-    CSRF_TRUSTED_ORIGINS.append(f"https://{RENDER_EXTERNAL_HOSTNAME}")
-    CSRF_TRUSTED_ORIGINS.append(f"http://{RENDER_EXTERNAL_HOSTNAME}")
-
-if RENDER_EXTERNAL_URL:
-    _clean_rurl = RENDER_EXTERNAL_URL.rstrip('/')
-    CSRF_TRUSTED_ORIGINS.append(_clean_rurl)
-    if _clean_rurl.startswith('https://'):
-        CSRF_TRUSTED_ORIGINS.append(_clean_rurl.replace('https://', 'http://'))
-    elif _clean_rurl.startswith('http://'):
-        CSRF_TRUSTED_ORIGINS.append(_clean_rurl.replace('http://', 'https://'))
-
 for _v_host in (VERCEL_URL, VERCEL_PROJECT_PRODUCTION_URL):
     if _v_host:
         CSRF_TRUSTED_ORIGINS.append(f"https://{_v_host}")
@@ -115,7 +94,7 @@ for _h in ALLOWED_HOSTS:
 # Remove duplicates while preserving order
 CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(CSRF_TRUSTED_ORIGINS))
 
-# Proxy header configuration for reverse proxies (Render, Cloudflare, Nginx, ALB)
+# Proxy header configuration for reverse proxies (Vercel, Cloudflare, Nginx, ALB)
 USE_X_FORWARDED_HOST = True
 USE_X_FORWARDED_PORT = True
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
