@@ -1,10 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "if [ -f manage.py ]; then python3 manage.py collectstatic --noinput; else cd .. && python3 manage.py collectstatic --noinput; fi",
-  "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/xenocrm/wsgi.py"
-    }
-  ]
+  "buildCommand": "if [ -f manage.py ]; then python3 manage.py collectstatic --noinput; else cd .. && python3 manage.py collectstatic --noinput; fi"
 }
