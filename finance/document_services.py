@@ -218,10 +218,10 @@ def render_document_variables(text, context_dict):
 
 def build_document_variable_context(doc_settings, quotation=None, agreement=None):
     ctx = {
-        'company_name': doc_settings.legal_name or doc_settings.company_name,
-        'company_address': doc_settings.address,
-        'company_email': doc_settings.email,
-        'company_phone': doc_settings.phone,
+        'company_name': (doc_settings.legal_name or doc_settings.company_name) if doc_settings else 'Xenotrix Technologies',
+        'company_address': doc_settings.address if doc_settings else '',
+        'company_email': doc_settings.email if doc_settings else '',
+        'company_phone': doc_settings.phone if doc_settings else '',
     }
     if quotation:
         ctx.update({
