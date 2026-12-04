@@ -1,6 +1,19 @@
 from django.apps import apps
 from django.core.management.base import BaseCommand
-from django.db import connection
+from django.db import connection, models
+from django.utils import timezone
+
+
+def _temporary_default(field):
+    if isinstance(field, models.DateTimeField) and (field.auto_now or field.auto_now_add):
+        return timezone.now
+    if isinstance(field, models.DateField) and (field.auto_now or field.auto_now_add):
+        return timezone.localdate
+    if isinstance(field, (models.CharField, models.TextField)) and field.blank:
+        return ""
+    if isinstance(field, models.BooleanField):
+        return False
+    return models.NOT_PROVIDED
 
 
 class Command(BaseCommand):
@@ -31,16 +44,26 @@ class Command(BaseCommand):
                 if not col or col in existing_cols or field.primary_key:
                     continue
 
+                used_temp_default = False
                 if not field.null and not field.has_default():
-                    self.stdout.write(
-                        self.style.WARNING(
-                            f"Skipped {table}.{col}: NOT NULL without default."
+                    temp_default = _temporary_default(field)
+                    if temp_default is models.NOT_PROVIDED:
+                        self.stdout.write(
+                            self.style.WARNING(
+                                f"Skipped {table}.{col}: NOT NULL without default."
+                            )
                         )
-                    )
-                    continue
+                        continue
+                    field.default = temp_default
+                    used_temp_default = True
 
-                with connection.schema_editor() as schema_editor:
-                    schema_editor.add_field(model, field)
+                try:
+                    with connection.schema_editor() as schema_editor:
+                        schema_editor.add_field(model, field)
+                finally:
+                    if used_temp_default:
+                        field.default = models.NOT_PROVIDED
+
                 existing_cols.add(col)
                 added_count += 1
                 self.stdout.write(self.style.SUCCESS(f"Added missing column: {table}.{col}"))
