@@ -103,6 +103,7 @@
                         <th>Invoice No</th>
                         <th>Customer / Company</th>
                         <th>Date</th>
+                        <th>Due Date</th>
                         <th>Total Amount</th>
                         <th>Balance Due</th>
                         <th>Status</th>
@@ -118,6 +119,7 @@
                             {% if inv.company_name %}<div class="text-[11px] text-slate-500">{{ inv.company_name }}</div>{% endif %}
                         </td>
                         <td class="text-slate-600 text-xs">{{ inv.invoice_date }}</td>
+                        <td class="text-slate-600 text-xs">{{ inv.due_date|default:"—" }}</td>
                         <td class="font-bold text-slate-900">₹{{ inv.grand_total|floatformat:2 }}</td>
                         <td>
                             {% if inv.status|lower == 'paid' or inv.balance_due == 0 %}
@@ -152,7 +154,7 @@
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="7" class="p-12 text-center text-slate-400">
+                        <td colspan="8" class="p-12 text-center text-slate-400">
                             <div class="max-w-xs mx-auto">
                                 <i data-lucide="receipt" class="w-10 h-10 mx-auto mb-3 text-slate-300"></i>
                                 <p class="text-sm font-semibold text-slate-700">No Invoices Found</p>
