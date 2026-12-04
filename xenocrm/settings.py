@@ -34,7 +34,7 @@ SECRET_KEY = env('SECRET_KEY', default='django-insecure-8hy1oc1j-%q^tw30p=az*gml
 DEBUG = env('DEBUG', default=True)
 
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['*'])
-ALLOWED_HOSTS.extend(['.onrender.com', 'xeno.xenotrix.in', 'www.xeno.xenotrix.in', 'localhost', '127.0.0.1', 'testserver'])
+ALLOWED_HOSTS.extend(['.onrender.com', '.vercel.app', 'xeno.xenotrix.in', 'www.xeno.xenotrix.in', 'localhost', '127.0.0.1', 'testserver'])
 if DEBUG or '*' in ALLOWED_HOSTS or env.bool('ALLOW_ALL_HOSTS', default=False):
     ALLOWED_HOSTS = ['*']
 
@@ -42,6 +42,12 @@ RENDER_EXTERNAL_HOSTNAME = env('RENDER_EXTERNAL_HOSTNAME', default=None)
 RENDER_EXTERNAL_URL = env('RENDER_EXTERNAL_URL', default=None)
 if RENDER_EXTERNAL_HOSTNAME:
     ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
+
+VERCEL_URL = env('VERCEL_URL', default=None)
+VERCEL_PROJECT_PRODUCTION_URL = env('VERCEL_PROJECT_PRODUCTION_URL', default=None)
+for _v_host in (VERCEL_URL, VERCEL_PROJECT_PRODUCTION_URL):
+    if _v_host and _v_host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_v_host)
 
 CSRF_TRUSTED_ORIGINS = [
     'https://xeno.xenotrix.in',
@@ -52,6 +58,8 @@ CSRF_TRUSTED_ORIGINS = [
     'http://*.onrender.com',
     'https://onrender.com',
     'http://onrender.com',
+    'https://*.vercel.app',
+    'http://*.vercel.app',
 ]
 
 # Allow any custom origins specified in environment
@@ -90,6 +98,10 @@ if RENDER_EXTERNAL_URL:
         CSRF_TRUSTED_ORIGINS.append(_clean_rurl.replace('https://', 'http://'))
     elif _clean_rurl.startswith('http://'):
         CSRF_TRUSTED_ORIGINS.append(_clean_rurl.replace('http://', 'https://'))
+
+for _v_host in (VERCEL_URL, VERCEL_PROJECT_PRODUCTION_URL):
+    if _v_host:
+        CSRF_TRUSTED_ORIGINS.append(f"https://{_v_host}")
 
 # Dynamically ensure all non-wildcard ALLOWED_HOSTS are trusted for CSRF
 for _h in ALLOWED_HOSTS:

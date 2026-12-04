@@ -63,3 +63,6 @@ test_output_log.txt
 *dump*.json
 *fixture*.json
 *.xlsx
+
+# Vercel
+.vercel
