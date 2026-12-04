@@ -1,4 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "if [ ! -f manage.py ]; then cd ..; fi; python3 manage.py collectstatic --noinput && python3 manage.py migrate --noinput && python3 manage.py sync_missing_columns"
+  "buildCommand": "if [ ! -f manage.py ]; then cd ..; fi; python3 manage.py collectstatic --noinput && python3 manage.py migrate --fake-initial --noinput && python3 manage.py sync_missing_columns"
 }
