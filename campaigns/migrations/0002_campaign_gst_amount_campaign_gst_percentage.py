@@ -24,10 +24,7 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.SeparateDatabaseAndState(
-            database_operations=[
-                _add_field_if_missing('campaign', 'gst_amount'),
-                _add_field_if_missing('campaign', 'gst_percentage'),
-            ],
+            database_operations=[],
             state_operations=[
                 migrations.AddField(
                     model_name='campaign',
@@ -41,4 +38,6 @@ class Migration(migrations.Migration):
                 ),
             ],
         ),
+        _add_field_if_missing('campaign', 'gst_amount'),
+        _add_field_if_missing('campaign', 'gst_percentage'),
     ]
