@@ -716,8 +716,27 @@ def finance_expenses_view(request):
         expenses = expenses.order_by('-date')
     finance_methods = FinancePaymentMethod.objects.filter(organization=request.user.profile.organization).order_by('name')
     finance_categories = FinanceExpenseCategory.objects.filter(organization=request.user.profile.organization).order_by('name')
-    context = {'expenses': expenses, 'finance_methods': finance_methods, 'finance_categories': finance_categories}
+    cost_center_options = _get_cost_center_options(request.user.profile.organization)
+    context = {
+        'expenses': expenses,
+        'finance_methods': finance_methods,
+        'finance_categories': finance_categories,
+        'cost_center_options': cost_center_options,
+    }
     return render(request, 'finance_expenses.html', context)
+
+
+def _get_cost_center_options(org):
+    """Return ordered, deduplicated cost center choices: Xenotrix plus active clients."""
+    options = ['Xenotrix']
+    seen = {'xenotrix'}
+    clients = Lead.objects.filter(organization=org, is_client=True).order_by('company', 'name')
+    for client in clients:
+        label = (client.company or client.name or '').strip()
+        if label and label.lower() not in seen:
+            seen.add(label.lower())
+            options.append(label)
+    return options
 
 @login_required
 def export_expenses_csv(request):
@@ -835,7 +854,12 @@ def finance_add_expense_view(request):
 
     categories = FinanceExpenseCategory.objects.filter(organization=org).order_by('name')
     payment_methods = FinancePaymentMethod.objects.filter(organization=org).order_by('name')
-    return render(request, 'finance_add_expense.html', {'categories': categories, 'payment_methods': payment_methods})
+    cost_center_options = _get_cost_center_options(org)
+    return render(request, 'finance_add_expense.html', {
+        'categories': categories,
+        'payment_methods': payment_methods,
+        'cost_center_options': cost_center_options,
+    })
 
 @login_required
 def finance_edit_expense(request, expense_id):
@@ -869,8 +893,7 @@ def finance_edit_expense(request, expense_id):
                     ).filter(
                         Q(company__iexact=cost_center) | Q(name__iexact=cost_center)
                     ).first()
-                    if lead_obj:
-                        expense.lead = lead_obj
+                    expense.lead = lead_obj
                 if amount_str:
                     clean_amount = amount_str.replace(',', '').replace('₹', '').replace('$', '').strip()
                     expense.amount = Decimal(clean_amount)

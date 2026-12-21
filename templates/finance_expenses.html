@@ -191,7 +191,12 @@
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-on-surface-variant uppercase tracking-wider mb-1">Cost Center</label>
-                    <input type="text" name="cost_center" id="editExpenseCostCenter" class="w-full bg-surface-container-highest border border-outline-variant/50 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary text-on-surface">
+                    <select name="cost_center" id="editExpenseCostCenter" required class="w-full bg-surface-container-highest border border-outline-variant/50 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary text-on-surface appearance-none">
+                        <option value="">- Select Cost Center -</option>
+                        {% for cc in cost_center_options %}
+                        <option value="{{ cc }}">{{ cc }}</option>
+                        {% endfor %}
+                    </select>
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-on-surface-variant uppercase tracking-wider mb-1">Amount (₹)</label>
@@ -224,7 +229,11 @@ function openEditExpenseModal(id, date, category, description, cost_center, amou
     document.getElementById('editExpenseDate').value = date;
     document.getElementById('editExpenseCategory').value = category;
     document.getElementById('editExpenseDescription').value = description;
-    document.getElementById('editExpenseCostCenter').value = cost_center;
+    const ccSelect = document.getElementById('editExpenseCostCenter');
+    if (cost_center && !Array.from(ccSelect.options).some(opt => opt.value === cost_center)) {
+        ccSelect.add(new Option(cost_center, cost_center));
+    }
+    ccSelect.value = cost_center || "";
     document.getElementById('editExpenseAmount').value = amount;
     document.getElementById('editExpenseMethod').value = methodId || "";
     document.getElementById('editExpenseModal').classList.remove('hidden');
