@@ -191,6 +191,20 @@
 {% block extra_js %}
 <script>
     const csrfToken = '{{ csrf_token }}';
+    {% if not invoice %}
+    document.addEventListener('DOMContentLoaded', function() {
+        const dateEl = document.getElementById('invoice_date');
+        const numEl = document.getElementById('invoice_number');
+        if (dateEl && numEl) {
+            dateEl.addEventListener('change', function() {
+                const ymd = (this.value || '').replace(/-/g, '');
+                if (ymd.length === 8) {
+                    numEl.value = numEl.value.replace(/^INV-\d{8}/, 'INV-' + ymd);
+                }
+            });
+        }
+    });
+    {% endif %}
 </script>
 <script src="{% static 'js/invoices.js' %}?v=1.2"></script>
 {% endblock %}

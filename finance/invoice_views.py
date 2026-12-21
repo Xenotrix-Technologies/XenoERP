@@ -14,6 +14,22 @@ from leads.models import Lead
 from .models import Invoice, InvoiceItem, InvoiceStatus, InvoicePayment, Income, FinancePaymentMethod
 
 
+def _generate_invoice_number(organization, invoice_date=None):
+    """Generate a unique invoice number formatted as INV-YYYYMMDD<6-digit sequence>."""
+    if isinstance(invoice_date, str) and invoice_date:
+        try:
+            invoice_date = datetime.date.fromisoformat(invoice_date[:10])
+        except ValueError:
+            invoice_date = None
+    date_obj = invoice_date or timezone.localdate()
+    seq = Invoice.objects.filter(organization=organization).count() + 1
+    while True:
+        candidate = f"INV-{date_obj.strftime('%Y%m%d')}{seq:06d}"
+        if not Invoice.objects.filter(invoice_number=candidate).exists():
+            return candidate
+        seq += 1
+
+
 def get_user_profile(user):
     profile = UserProfile.objects.filter(user=user).first()
     if not profile:
@@ -170,7 +186,7 @@ def invoice_create(request):
                     email_address=data.get('email_address', ''),
                     billing_address=data.get('billing_address', ''),
                     gst_number=data.get('gst_number', ''),
-                    invoice_number=data.get('invoice_number') or f"INV-{Invoice.objects.filter(organization=organization).count() + 1:06d}",
+                    invoice_number=data.get('invoice_number') or _generate_invoice_number(organization, data.get('invoice_date')),
                     invoice_date=data.get('invoice_date') or timezone.now().date(),
                     due_date=data.get('due_date') or timezone.now().date(),
                     status=status_val,
@@ -233,8 +249,7 @@ def invoice_create(request):
         except Exception as e:
             return JsonResponse({'success': False, 'error': str(e)})
 
-    invoice_count = Invoice.objects.filter(organization=organization).count()
-    default_inv_number = f"INV-{invoice_count + 1:06d}"
+    default_inv_number = _generate_invoice_number(organization)
     invoice_statuses = get_or_create_dynamic_statuses(organization, 'invoices', InvoiceStatus)
     
     return render(request, 'finance/invoice_form.html', {
