@@ -370,11 +370,11 @@ def finance_income_view(request):
             row_num = 1
             for row in reader:
                 row_num += 1
-                date_str = row.get('date', '').strip()
-                client_name = row.get('client_name', '').strip()
-                project_name = row.get('project_name', '').strip()
-                method_str = row.get('payment_method', '').strip()
-                amount_str = row.get('amount', '').strip()
+                date_str = (row.get('date') or '').strip()
+                client_name = (row.get('client_name') or row.get('client') or '').strip()
+                project_name = (row.get('project_name') or row.get('project') or '').strip()
+                method_str = (row.get('payment_method') or row.get('method') or '').strip()
+                amount_str = (row.get('amount') or '').strip()
 
                 if date_str and client_name and amount_str:
                     try:
@@ -478,7 +478,7 @@ def export_incomes_csv(request):
 
     response.write('\ufeff')  # BOM for Excel utf-8
     writer = csv.writer(response)
-    writer.writerow(['Date', 'Client Name', 'Project Name', 'Payment Method', 'Amount'])
+    writer.writerow(['date', 'client', 'project', 'method', 'amount'])
 
     for inc in incomes:
         writer.writerow([
@@ -630,12 +630,12 @@ def finance_expenses_view(request):
             row_num = 1
             for row in reader:
                 row_num += 1
-                date_str = row.get('date', '').strip()
-                category_str = row.get('category', '').strip()
-                description = row.get('description', '').strip()
-                cost_center = row.get('cost_center', '').strip()
-                method_str = row.get('payment_method', '').strip()
-                amount_str = row.get('amount', '').strip()
+                date_str = (row.get('date') or '').strip()
+                category_str = (row.get('category') or '').strip()
+                description = (row.get('description') or '').strip()
+                cost_center = (row.get('cost_center') or row.get('cost center') or '').strip()
+                method_str = (row.get('payment_method') or row.get('method') or '').strip()
+                amount_str = (row.get('amount') or '').strip()
 
                 if date_str and amount_str:
                     try:
@@ -771,7 +771,7 @@ def export_expenses_csv(request):
 
     response.write('\ufeff')  # BOM for Excel utf-8
     writer = csv.writer(response)
-    writer.writerow(['Date', 'Category', 'Description', 'Cost Center', 'Payment Method', 'Amount'])
+    writer.writerow(['date', 'category', 'description', 'cost center', 'method', 'amount'])
 
     for exp in expenses:
         writer.writerow([

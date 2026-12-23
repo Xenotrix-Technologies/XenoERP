@@ -6,9 +6,9 @@ class ProfileForm(forms.ModelForm):
         model = UserProfile
         fields = ['profile_image_url', 'phone_number', 'location', 'role']
         widgets = {
-            'profile_image_url': forms.URLInput(attrs={
+            'profile_image_url': forms.TextInput(attrs={
                 'class': 'w-full bg-surface-container-low border border-outline-variant rounded-lg px-3 py-2 text-body-sm focus:ring-1 focus:ring-primary focus:border-primary',
-                'placeholder': 'https://example.com/avatar.jpg'
+                'placeholder': 'https://example.com/avatar.jpg or upload below'
             }),
             'phone_number': forms.TextInput(attrs={
                 'class': 'w-full bg-surface-container-low border border-outline-variant rounded-lg px-3 py-2 text-body-sm focus:ring-1 focus:ring-primary focus:border-primary',

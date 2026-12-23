@@ -17,6 +17,7 @@ def _add_field_if_missing(model_name, field_name):
 
 
 class Migration(migrations.Migration):
+    atomic = False
 
     dependencies = [
         ('campaigns', '0001_initial'),

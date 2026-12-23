@@ -303,9 +303,15 @@ def _safe_stored_name(self, name):
         return name
 whitenoise.storage.CompressedManifestStaticFilesStorage.stored_name = _safe_stored_name
 
+_cloudinary_configured = bool(
+    os.getenv("CLOUDINARY_CLOUD_NAME")
+    and os.getenv("CLOUDINARY_API_KEY")
+    and os.getenv("CLOUDINARY_API_SECRET")
+)
+
 STORAGES = {
     'default': {
-        'BACKEND': 'cloudinary_storage.storage.MediaCloudinaryStorage',
+        'BACKEND': 'cloudinary_storage.storage.MediaCloudinaryStorage' if _cloudinary_configured else 'django.core.files.storage.FileSystemStorage',
     },
     'staticfiles': {
         'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage' if 'test' in sys.argv else 'whitenoise.storage.CompressedManifestStaticFilesStorage',
