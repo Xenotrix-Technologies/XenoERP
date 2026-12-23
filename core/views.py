@@ -76,6 +76,17 @@ def logout_view(request):
     logout(request)
     return redirect('login')
 
+def serve_profile_avatar(request, profile_id):
+    """Serve a user's profile image directly from the database."""
+    from django.http import HttpResponse, Http404
+    profile = UserProfile.objects.filter(id=profile_id).only('profile_image_data', 'profile_image_content_type').first()
+    if not profile or not profile.profile_image_data:
+        raise Http404("Profile image not found.")
+    response = HttpResponse(bytes(profile.profile_image_data), content_type=profile.profile_image_content_type or 'image/png')
+    response['Cache-Control'] = 'public, max-age=86400'
+    return response
+
+
 @login_required
 def profile_edit_view(request):
     """Edit user profile fields and avatar."""
@@ -112,8 +123,9 @@ def profile_edit_view(request):
 
             profile_file = request.FILES.get('profile_image_file')
             if profile_file:
-                path = default_storage.save(os.path.join('avatars', f"user_{user.id}_{profile_file.name}"), ContentFile(profile_file.read()))
-                profile_obj.profile_image_url = default_storage.url(path)
+                profile_obj.profile_image_data = profile_file.read()
+                profile_obj.profile_image_content_type = getattr(profile_file, 'content_type', None) or 'image/png'
+                profile_obj.profile_image_url = f"/profile/avatar/{profile_obj.id}/?v={int(timezone.now().timestamp())}"
 
             profile_obj.save()
             SystemNotification.objects.create(user=request.user, message='Profile updated successfully.', type='success')
@@ -146,9 +158,11 @@ def add_staff_view(request):
         password = request.POST.get('password', '').strip()
         profile_image_url = request.POST.get('profile_image_url', '').strip()
         profile_file = request.FILES.get('profile_image_file')
+        profile_image_data = None
+        profile_image_content_type = None
         if profile_file:
-            path = default_storage.save(os.path.join('avatars', f"staff_{username}_{profile_file.name}"), ContentFile(profile_file.read()))
-            profile_image_url = default_storage.url(path)
+            profile_image_data = profile_file.read()
+            profile_image_content_type = getattr(profile_file, 'content_type', None) or 'image/png'
         phone_number = request.POST.get('phone_number', '').strip()
         location = request.POST.get('location', '').strip()
         department_id = request.POST.get('department_id', '').strip()
@@ -186,10 +200,15 @@ def add_staff_view(request):
                     organization=org,
                     role=role,
                     profile_image_url=profile_image_url or None,
+                    profile_image_data=profile_image_data,
+                    profile_image_content_type=profile_image_content_type,
                     phone_number=phone_number or None,
                     location=location or None,
                     department=dept
                 )
+                if profile_image_data:
+                    profile.profile_image_url = f"/profile/avatar/{profile.id}/?v={int(timezone.now().timestamp())}"
+                    profile.save(update_fields=['profile_image_url'])
                 try:
                     from hr.models import EmployeeProfile
                     EmployeeProfile.objects.create(
@@ -256,9 +275,12 @@ def edit_staff_view(request, profile_id):
         password = request.POST.get('password', '').strip()
         profile_image_url = request.POST.get('profile_image_url', '').strip()
         profile_file = request.FILES.get('profile_image_file')
+        new_image_data = None
+        new_image_content_type = None
         if profile_file:
-            path = default_storage.save(os.path.join('avatars', f"staff_{username}_{profile_file.name}"), ContentFile(profile_file.read()))
-            profile_image_url = default_storage.url(path)
+            new_image_data = profile_file.read()
+            new_image_content_type = getattr(profile_file, 'content_type', None) or 'image/png'
+            profile_image_url = f"/profile/avatar/{profile.id}/?v={int(timezone.now().timestamp())}"
         phone_number = request.POST.get('phone_number', '').strip()
         location = request.POST.get('location', '').strip()
         department_id = request.POST.get('department_id', '').strip()
@@ -295,6 +317,9 @@ def edit_staff_view(request, profile_id):
                     dept = Department.objects.filter(id=department_id, organization=org).first()
                 profile.role = role
                 profile.profile_image_url = profile_image_url or None
+                if new_image_data is not None:
+                    profile.profile_image_data = new_image_data
+                    profile.profile_image_content_type = new_image_content_type
                 profile.phone_number = phone_number or None
                 profile.location = location or None
                 profile.department = dept
