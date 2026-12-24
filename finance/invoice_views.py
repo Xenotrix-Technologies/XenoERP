@@ -190,7 +190,7 @@ def invoice_create(request):
                     invoice_date=data.get('invoice_date') or timezone.now().date(),
                     due_date=data.get('due_date') or timezone.now().date(),
                     status=status_val,
-                    currency=data.get('currency', 'USD'),
+                    currency=data.get('currency', 'INR'),
                     subtotal=subtotal,
                     total_tax=total_tax,
                     total_discount=total_discount,
