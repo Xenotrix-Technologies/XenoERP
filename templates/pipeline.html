@@ -255,14 +255,14 @@
                 const totalSpan = zone.querySelector('.column-total');
                 
                 if (countSpan) countSpan.textContent = cardsInZone.length;
-                if (totalSpan) totalSpan.childNodes[0].textContent = `₹${stageTotal.toLocaleString('en-US', {maximumFractionDigits: 0})} • `;
+                if (totalSpan) totalSpan.childNodes[0].textContent = `₹${stageTotal.toLocaleString('en-IN', {maximumFractionDigits: 0})} • `;
             });
 
             const totalPipelineEl = document.getElementById('statTotalPipeline');
-            if (totalPipelineEl) totalPipelineEl.textContent = `₹${totalPipeline.toLocaleString('en-US', {maximumFractionDigits: 0})}`;
+            if (totalPipelineEl) totalPipelineEl.textContent = `₹${totalPipeline.toLocaleString('en-IN', {maximumFractionDigits: 0})}`;
             
             const weightedForecastEl = document.getElementById('statWeightedForecast');
-            if (weightedForecastEl) weightedForecastEl.textContent = `₹${weightedForecast.toLocaleString('en-US', {maximumFractionDigits: 0})}`;
+            if (weightedForecastEl) weightedForecastEl.textContent = `₹${weightedForecast.toLocaleString('en-IN', {maximumFractionDigits: 0})}`;
 
             const totalDealsEl = document.getElementById('statTotalDeals');
             if (totalDealsEl) totalDealsEl.textContent = `${totalDeals} Active Deals`;

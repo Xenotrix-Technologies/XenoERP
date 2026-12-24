@@ -225,9 +225,9 @@
                                 </td>
                                 <td class="py-2.5 px-3 text-center uppercase text-[10px] font-semibold text-slate-600 border border-slate-200">{{ item.pricing_type }}</td>
                                 <td class="py-2.5 px-3 text-center font-medium border border-slate-200 font-mono text-[11px]">{{ item.quantity }} {{ item.unit }}</td>
-                                <td class="py-2.5 px-3 text-right font-mono text-slate-700 border border-slate-200 text-[11px]">{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ item.unit_price|floatformat:2 }}</td>
-                                <td class="py-2.5 px-3 text-right font-mono text-slate-500 border border-slate-200 text-[11px]">{% if item.discount > 0 %}-{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ item.discount|floatformat:2 }}{% else %}-{% endif %}</td>
-                                <td class="py-2.5 px-3 text-right font-bold font-mono text-slate-900 border border-slate-200 text-[11px]">{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ item.line_total|floatformat:2 }}</td>
+                                <td class="py-2.5 px-3 text-right font-mono text-slate-700 border border-slate-200 text-[11px]">₹{{ item.unit_price|floatformat:2 }}</td>
+                                <td class="py-2.5 px-3 text-right font-mono text-slate-500 border border-slate-200 text-[11px]">{% if item.discount > 0 %}-₹{{ item.discount|floatformat:2 }}{% else %}-{% endif %}</td>
+                                <td class="py-2.5 px-3 text-right font-bold font-mono text-slate-900 border border-slate-200 text-[11px]">₹{{ item.line_total|floatformat:2 }}</td>
                             </tr>
                             {% empty %}
                             <tr>
@@ -247,7 +247,7 @@
                     {% for item in optional_items %}
                     <div class="flex justify-between items-center text-amber-900 py-0.5">
                         <span>• <strong>{{ item.title }}</strong>{% if item.description %} - <span class="text-amber-700 font-normal">{{ item.description }}</span>{% endif %}</span>
-                        <span class="font-bold font-mono">{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ item.line_total|floatformat:2 }}</span>
+                        <span class="font-bold font-mono">₹{{ item.line_total|floatformat:2 }}</span>
                     </div>
                     {% endfor %}
                 </div>
@@ -267,7 +267,7 @@
                                 {% if stage.description %}<p class="text-[10px] text-slate-500">{{ stage.description }}</p>{% endif %}
                             </div>
                             <div class="text-right">
-                                <span class="font-bold font-mono text-blue-900 text-[11px]">{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ stage.amount|floatformat:2 }}</span>
+                                <span class="font-bold font-mono text-blue-900 text-[11px]">₹{{ stage.amount|floatformat:2 }}</span>
                                 <span class="text-[10px] text-slate-400 block">({{ stage.percentage }}%)</span>
                             </div>
                         </div>
@@ -281,27 +281,27 @@
                 <div class="space-y-1.5 text-xs bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/80">
                     <div class="flex justify-between text-slate-600 text-[11px]">
                         <span>Subtotal:</span>
-                        <span class="font-semibold font-mono">{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ quotation.subtotal|floatformat:2 }}</span>
+                        <span class="font-semibold font-mono">₹{{ quotation.subtotal|floatformat:2 }}</span>
                     </div>
                     {% if quotation.discount_amount > 0 %}
                     <div class="flex justify-between text-slate-600 text-[11px]">
                         <span>Total Discount:</span>
-                        <span class="font-semibold font-mono text-rose-600">-{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ quotation.discount_amount|floatformat:2 }}</span>
+                        <span class="font-semibold font-mono text-rose-600">-₹{{ quotation.discount_amount|floatformat:2 }}</span>
                     </div>
                     {% endif %}
                     {% if quotation.tax_amount > 0 %}
                     <div class="flex justify-between text-slate-600 text-[11px]">
                         <span>Tax / GST{% if quotation.tax_rate > 0 %} ({{ quotation.tax_rate }}%){% endif %}:</span>
-                        <span class="font-semibold font-mono">{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ quotation.tax_amount|floatformat:2 }}</span>
+                        <span class="font-semibold font-mono">₹{{ quotation.tax_amount|floatformat:2 }}</span>
                     </div>
                     {% endif %}
                     <div class="flex justify-between text-sm sm:text-base font-black text-slate-900 pt-1.5 border-t border-slate-200">
                         <span>Grand Total:</span>
-                        <span class="text-blue-700 font-mono">{% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ quotation.grand_total|floatformat:2 }}</span>
+                        <span class="text-blue-700 font-mono">₹{{ quotation.grand_total|floatformat:2 }}</span>
                     </div>
                     {% if quotation.monthly_recurring_total > 0 %}
                     <div class="text-[10px] text-blue-600 font-bold pt-0.5 text-right">
-                        Recurring: {% if quotation.currency == 'INR' %}₹{% elif quotation.currency == 'USD' %}${% elif quotation.currency == 'EUR' %}€{% else %}{{ quotation.currency }} {% endif %}{{ quotation.monthly_recurring_total|floatformat:2 }}/Month
+                        Recurring: ₹{{ quotation.monthly_recurring_total|floatformat:2 }}/Month
                     </div>
                     {% endif %}
                 </div>

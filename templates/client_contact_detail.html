@@ -150,14 +150,14 @@
 
                                 <!-- Deal Value & Service Interest -->
                                 <div>
-                                    <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Contract Value ($)</label>
+                                    <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Contract Value (₹)</label>
                                     <div class="relative flex items-center">
-                                        <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">attach_money</span>
+                                        <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">currency_rupee</span>
                                         <input type="number" step="0.01" name="value" value="{% if lead.value %}{{ lead.value }}{% endif %}" placeholder="" class="bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2 w-full text-xs focus:ring-2 focus:ring-brand-500 text-slate-900"/>
                                     </div>
                                 </div>
                                 <div>
-                                    <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Paid Amount ($)</label>
+                                    <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Paid Amount (₹)</label>
                                     <div class="relative flex items-center">
                                         <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">payments</span>
                                         <input type="number" step="0.01" name="paid_amount" value="{{ lead.paid_amount|default:'0.00' }}" class="bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2 w-full text-xs focus:ring-2 focus:ring-brand-500 text-slate-900"/>
