@@ -348,26 +348,82 @@ def invoice_edit(request, invoice_id):
                 invoice.shipping_charge = ship
                 invoice.grand_total = grand_total
 
-                recorded_payments_sum = float(invoice.payments.aggregate(total=Sum('amount'))['total'] or 0.0)
-                if recorded_payments_sum > 0:
-                    invoice.amount_paid = recorded_payments_sum
+                recorded_payments_sum = round(float(invoice.payments.aggregate(total=Sum('amount'))['total'] or 0.0), 2)
+                if 'amount_paid' in data:
+                    requested_paid = max(0.0, round(float(data.get('amount_paid') or 0), 2))
                 else:
-                    invoice.amount_paid = float(data.get('amount_paid') or 0)
+                    requested_paid = recorded_payments_sum
 
-                if invoice.status and invoice.status.strip().lower() == 'cancelled':
+                status_lower = (invoice.status or '').strip().lower()
+                if status_lower == 'cancelled':
+                    invoice.amount_paid = requested_paid
                     invoice.balance_due = 0.0
-                elif invoice.status and invoice.status.strip().lower() == 'paid':
-                    if (not invoice.initial_amount_paid or invoice.initial_amount_paid == 0) and invoice.amount_paid > 0 and invoice.amount_paid < invoice.grand_total:
-                        invoice.initial_amount_paid = invoice.amount_paid
-                    invoice.amount_paid = invoice.grand_total
+                elif status_lower == 'paid':
+                    if (not invoice.initial_amount_paid or invoice.initial_amount_paid == 0) and requested_paid > 0 and requested_paid < grand_total:
+                        invoice.initial_amount_paid = requested_paid
+                    invoice.amount_paid = grand_total
                     invoice.balance_due = 0.0
                 else:
+                    invoice.amount_paid = min(requested_paid, grand_total) if grand_total > 0 else requested_paid
                     invoice.balance_due = max(0.0, round(grand_total - float(invoice.amount_paid), 2))
                     if invoice.amount_paid > 0 and invoice.balance_due == 0.0:
                         invoice.status = 'Paid'
-                    elif invoice.amount_paid > 0 and invoice.balance_due > 0 and (invoice.status or '').lower() == 'pending':
+                    elif invoice.amount_paid > 0 and invoice.balance_due > 0 and status_lower == 'pending':
                         invoice.status = 'Partial'
+                    elif invoice.amount_paid == 0 and invoice.balance_due > 0 and status_lower == 'partial':
+                        invoice.status = 'Pending'
                     invoice.initial_amount_paid = invoice.amount_paid
+
+                # Keep InvoicePayment and linked Income records in sync with edited amount_paid
+                target_paid = round(float(invoice.amount_paid or 0), 2)
+                if status_lower != 'cancelled':
+                    diff = round(target_paid - recorded_payments_sum, 2)
+                    if diff > 0.009:
+                        pm_name = (data.get('payment_method') or invoice.payment_method or '').strip()
+                        pm_obj = FinancePaymentMethod.objects.filter(organization=organization, name__iexact=pm_name).first() if pm_name else None
+                        inc_obj = Income.objects.create(
+                            organization=organization,
+                            lead=invoice.lead,
+                            project=invoice.project,
+                            invoice=invoice,
+                            date=timezone.now().date(),
+                            client_name=invoice.company_name or invoice.customer_name,
+                            project_name=invoice.project.title if invoice.project else '',
+                            payment_method=pm_obj,
+                            amount=diff,
+                        )
+                        InvoicePayment.objects.create(
+                            organization=organization,
+                            invoice=invoice,
+                            income=inc_obj,
+                            amount=diff,
+                            payment_date=timezone.now().date(),
+                            payment_method=pm_name,
+                            notes='Payment updated via invoice edit',
+                            recorded_by=user_profile,
+                        )
+                    elif diff < -0.009:
+                        to_reduce = abs(diff)
+                        for pmt in invoice.payments.order_by('-payment_date', '-created_at', '-id'):
+                            if to_reduce <= 0.009:
+                                break
+                            pmt_amt = round(float(pmt.amount or 0), 2)
+                            if pmt_amt <= to_reduce + 0.009:
+                                to_reduce = round(to_reduce - pmt_amt, 2)
+                                if pmt.income:
+                                    pmt.income.is_deleted = True
+                                    pmt.income.deleted_at = timezone.now()
+                                    pmt.income.deleted_by = request.user
+                                    pmt.income.save(update_fields=['is_deleted', 'deleted_at', 'deleted_by'])
+                                pmt.delete()
+                            else:
+                                new_pmt_amt = round(pmt_amt - to_reduce, 2)
+                                pmt.amount = new_pmt_amt
+                                pmt.save(update_fields=['amount'])
+                                if pmt.income:
+                                    pmt.income.amount = new_pmt_amt
+                                    pmt.income.save(update_fields=['amount'])
+                                to_reduce = 0.0
 
                 invoice.payment_method = data.get('payment_method', '')
                 invoice.bank_account_details = data.get('bank_account_details', '')
