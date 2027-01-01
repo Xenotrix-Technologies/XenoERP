@@ -21,6 +21,9 @@ media/
 .env.local
 .env.*
 .env.example
+.env.development
+.env.production
+
 
 # OS generated files
 .DS_Store
