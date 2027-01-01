@@ -21,7 +21,18 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env(
     DEBUG=(bool, False)
 )
-environ.Env.read_env(os.path.join(BASE_DIR, '.env'))
+_django_env = os.environ.get('DJANGO_ENV', '').strip().lower()
+_is_production = (
+    _django_env in ('production', 'prod')
+    or (not _django_env and (os.environ.get('VERCEL_ENV') == 'production' or bool(os.environ.get('VERCEL'))))
+)
+_env_file = '.env.production' if _is_production else '.env.development'
+_env_path = os.path.join(BASE_DIR, _env_file)
+_fallback_env_path = os.path.join(BASE_DIR, '.env')
+if os.path.exists(_env_path):
+    environ.Env.read_env(_env_path)
+elif os.path.exists(_fallback_env_path):
+    environ.Env.read_env(_fallback_env_path)
 
 
 # Quick-start development settings - unsuitable for production

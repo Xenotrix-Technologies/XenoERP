@@ -6,3 +6,4 @@ gunicorn>=22.0.0
 whitenoise[brotli]>=6.6.0
 cloudinary>=1.39.0
 django-cloudinary-storage>=0.3.0
+mysqlclient>=2.2.0; sys_platform == "win32"
